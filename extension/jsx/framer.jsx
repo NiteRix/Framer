@@ -22,7 +22,7 @@
 // Small helpers (ES3 - no forEach/map/indexOf on arrays, no let/const)
 // ---------------------------------------------------------------------------
 
-var FRAMER_VERSION = '1.0.1';
+var FRAMER_VERSION = '1.0.2';
 
 function fLog(log, msg) {
     if (log) { log.push(String(msg)); }
@@ -274,7 +274,7 @@ function framerInspect() {
                 seqStart: (src.seqStart === undefined) ? null : src.seqStart,
                 seqEnd: (src.seqEnd === undefined) ? null : src.seqEnd,
                 mediaDuration: duration,
-                hasAudio: fSafe(function () { return src.projectItem.hasAudio(); }, false),
+                hasAudio: fSourceHasAudio(src.projectItem),
                 hasVideo: fSafe(function () { return src.projectItem.hasVideo(); }, true)
             },
             sequence: src.sequence ? {
@@ -447,9 +447,9 @@ function framerExportStills(argJson) {
 // Sequence creation
 // ---------------------------------------------------------------------------
 
-function fClearAllTrackItems(seq, log) {
+/** Remove every clip on the given kinds of track ('videoTracks', 'audioTracks'). */
+function fClearTrackItems(seq, tracks, log) {
     var removed = 0;
-    var tracks = ['videoTracks', 'audioTracks'];
     for (var t = 0; t < tracks.length; t++) {
         var collection = fSafe(function () { return seq[tracks[t]]; }, null);
         if (!collection) { continue; }
@@ -466,8 +466,89 @@ function fClearAllTrackItems(seq, log) {
             }
         }
     }
-    fLog(log, 'cleared ' + removed + ' clip(s) from the new sequence');
+    fLog(log, 'cleared ' + removed + ' clip(s) from ' + tracks.join(' + ') + ' of the new sequence');
     return removed;
+}
+
+/** Indices of the audio tracks that hold at least one clip, and the clip total. */
+function fAudioInUse(seq) {
+    var used = { tracks: [], clips: 0 };
+    var n = fSafe(function () { return seq.audioTracks.numTracks; }, 0);
+    for (var a = 0; a < n; a++) {
+        var count = fSafe(function () { return seq.audioTracks[a].clips.numItems; }, 0);
+        if (count > 0) { used.tracks.push(a); used.clips += count; }
+    }
+    return used;
+}
+
+/**
+ * true / false when the source clip says whether it has audio, null when it
+ * cannot tell. ProjectItem has no hasAudio() in Premiere's ExtendScript DOM,
+ * so "unknown" is the normal answer and must not be read as "no audio".
+ */
+function fSourceHasAudio(projectItem) {
+    if (fSafe(function () { return typeof projectItem.hasAudio === 'function'; }, false)) {
+        var v = fSafe(function () { return projectItem.hasAudio(); }, null);
+        if (v === true || v === false) { return v; }
+    }
+    return null;
+}
+
+/**
+ * Put one copy of the source audio on A1. Runs before the video layers go in:
+ * if Premiere lays a stray copy of the video on V1 while doing this, the V1
+ * layer is overwritten onto that exact range and replaces it.
+ */
+function fEnsureAudio(seq, projectItem, log) {
+    var used = fAudioInUse(seq);
+    if (used.clips > 0) {
+        fLog(log, 'kept the source audio Premiere placed with the new sequence (' + used.clips + ' clip(s))');
+        return true;
+    }
+    if (fSourceHasAudio(projectItem) === false) {
+        fLog(log, 'the source clip has no audio');
+        return false;
+    }
+    if (fSafe(function () { return seq.audioTracks.numTracks; }, 0) < 1) {
+        fLog(log, 'WARNING: the new sequence has no audio track - add the audio by hand');
+        return false;
+    }
+
+    var a1 = seq.audioTracks[0];
+    var how = '';
+    if (fSafe(function () { a1.overwriteClip(projectItem, 0); return true; }, false) && fAudioInUse(seq).clips > 0) {
+        how = 'overwriteClip';
+    } else if (fSafe(function () { a1.insertClip(projectItem, 0); return true; }, false) && fAudioInUse(seq).clips > 0) {
+        how = 'insertClip';
+    }
+    if (how) {
+        fLog(log, 'placed the source audio on A1 (' + how + ')');
+        return true;
+    }
+    fLog(log, 'WARNING: could not place the source audio - it may have none, or add it by hand');
+    return false;
+}
+
+/**
+ * After the video layers are in: placing a layer can bring its audio along on
+ * the matching audio track, so keep the first audio track that has clips and
+ * mute the rest. Muting rather than deleting, because deleting an audio clip
+ * can take its linked video layer with it.
+ */
+function fSettleAudio(seq, keep, log) {
+    var used = fAudioInUse(seq);
+    var muted = 0;
+    for (var i = 0; i < used.tracks.length; i++) {
+        if (keep && i === 0) { continue; }
+        var t = used.tracks[i];
+        if (fSafe(function () { seq.audioTracks[t].setMute(1); return true; }, false)) { muted++; }
+    }
+    if (muted) {
+        fLog(log, keep
+            ? ('muted ' + muted + ' duplicate audio track(s); A' + (used.tracks[0] + 1) + ' carries the audio')
+            : ('muted ' + muted + ' audio track(s) - "Keep audio" is off'));
+    }
+    return keep && used.clips > 0;
 }
 
 function fApplySequenceSettings(seq, width, height, log) {
@@ -506,7 +587,7 @@ function fApplySequenceSettings(seq, width, height, log) {
     return applied;
 }
 
-function fCreateVerticalSequence(name, projectItem, width, height, log) {
+function fCreateVerticalSequence(name, projectItem, width, height, keepAudio, log) {
     var seq = null;
 
     if (fSafe(function () { return typeof app.project.createNewSequenceFromClips === 'function'; }, false)) {
@@ -527,7 +608,10 @@ function fCreateVerticalSequence(name, projectItem, width, height, log) {
     if (!seq) { return null; }
 
     fSafe(function () { app.project.activeSequence = seq; return true; }, false);
-    fClearAllTrackItems(seq, log);
+    // Only the video is rebuilt layer by layer. The audio Premiere placed with
+    // the new sequence is already the right clip, trimmed and at 0, so keep
+    // it unless audio was turned off.
+    fClearTrackItems(seq, keepAudio ? ['videoTracks'] : ['videoTracks', 'audioTracks'], log);
     fApplySequenceSettings(seq, width, height, log);
     return seq;
 }
@@ -780,8 +864,12 @@ function framerBuild(planJson) {
         // --- create the vertical sequence ---------------------------------
         var out = plan.output || { width: 1080, height: 1920 };
         var seqName = options.sequenceName || (sourceName + ' - Vertical');
-        var seq = fCreateVerticalSequence(seqName, projectItem, out.width, out.height, log);
+        var keepAudio = options.includeAudio !== false;
+        var seq = fCreateVerticalSequence(seqName, projectItem, out.width, out.height, keepAudio, log);
         if (!seq) { return fError('Premiere would not create a new sequence.', log); }
+
+        // Audio goes in before the video layers, see fEnsureAudio.
+        if (keepAudio) { fEnsureAudio(seq, projectItem, log); }
 
         fEnsureVideoTracks(seq, plan.layers.length, log);
 
@@ -800,9 +888,11 @@ function framerBuild(planJson) {
                 continue;
             }
 
-            var inserted = fSafe(function () { track.insertClip(projectItem, 0); return true; }, false);
+            // Overwrite, not insert: an insert at 0 ripples the sync-locked
+            // tracks and would push the audio already on A1 out of sync.
+            var inserted = fSafe(function () { track.overwriteClip(projectItem, 0); return true; }, false);
             if (!inserted) {
-                inserted = fSafe(function () { track.overwriteClip(projectItem, 0); return true; }, false);
+                inserted = fSafe(function () { track.insertClip(projectItem, 0); return true; }, false);
             }
             if (!inserted) {
                 fLog(log, 'WARNING: could not place the ' + layer.role + ' layer on V' + (trackIndex + 1));
@@ -841,21 +931,8 @@ function framerBuild(planJson) {
         }
 
         // --- audio: exactly one copy --------------------------------------
-        var audioAdded = false;
-        if (options.includeAudio !== false && fSafe(function () { return projectItem.hasAudio(); }, false)) {
-            var audioClips = 0;
-            var aTracks = fSafe(function () { return seq.audioTracks.numTracks; }, 0);
-            for (var a = 0; a < aTracks; a++) {
-                audioClips += fSafe(function () { return seq.audioTracks[a].clips.numItems; }, 0);
-            }
-            if (audioClips > 0) {
-                fLog(log, 'audio came across with the video (' + audioClips + ' clip(s))');
-                audioAdded = true;
-            } else if (aTracks > 0) {
-                audioAdded = fSafe(function () { seq.audioTracks[0].insertClip(projectItem, 0); return true; }, false);
-                fLog(log, audioAdded ? 'inserted audio on A1' : 'WARNING: could not insert audio - add it by hand if needed');
-            }
-        }
+        var audioAdded = fSettleAudio(seq, keepAudio, log);
+        if (keepAudio && !audioAdded) { fLog(log, 'the new sequence has no audio'); }
 
         if (!placed) { return fError('No layers could be placed in the new sequence.', log); }
 

@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.2
+
+Fixes **Build vertical sequence** leaving the audio behind: the new sequence
+had every video layer and no audio.
+
+The build cleared everything Premiere put in the new sequence, audio
+included, and only added audio back if `projectItem.hasAudio()` said so. That
+method is not part of Premiere's ExtendScript DOM. The call threw, the error
+was swallowed and read as "no audio", and the audio step was skipped every
+time.
+
+- The audio Premiere places when it creates the sequence is now kept. It is
+  already the right clip, trimmed, and at 0. Only the video is rebuilt.
+- If that audio is missing, for example because removing the video took the
+  linked audio with it, or because the sequence was created empty, the audio
+  goes onto A1 before the video layers are placed.
+- Video layers are placed with `overwriteClip` instead of `insertClip`. An
+  insert at 0 can ripple sync-locked tracks and push the audio out of sync.
+- If placing the layers brings extra copies of the audio, every audio track
+  after the first is muted, not deleted. Deleting an audio clip can take its
+  linked video layer with it.
+- With **Keep audio** off, the sequence has no audible audio.
+- `hasAudio()` is only trusted when the method actually exists.
+
 ## 1.0.1
 
 Fixes the panel never showing a reference frame, and the clip size coming up
