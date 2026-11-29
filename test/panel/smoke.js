@@ -123,6 +123,7 @@ async function boot(browser, config) {
           }
           case 'framerBuild':
             return reply({ ok: true, source: arg.source && arg.source.kind === 'sequence' ? 'sequence' : 'clip', duration: 95,
+              cuts: 14, nested: false, skipped: { otherTracks: 0, noMedia: 0, nested: 0, disabled: 0 },
               sequence: { id: 'seq-9', name: 'Vertical', width: 1080, height: 1920, videoTracks: 3 },
               layers: (arg.layers || []).map(l => ({ role: l.role, track: l.track + 1, placed: true, transformed: true })),
               placed: (arg.layers || []).length, audio: true, audioClips: 1 });
@@ -461,7 +462,7 @@ async function detect(page) {
     check('build names it after the sequence', build.arg.options.sequenceName === 'Stream edit - Vertical',
           build.arg.options.sequenceName);
     const status = await page.textContent('#status');
-    check('says it built from the whole sequence', status.includes('whole sequence'), status);
+    check('says how many cuts it rebuilt', status.includes('14 cuts on each'), status);
 
     // Back to one clip: trim applies again.
     await page.click('#btn-read');

@@ -27,8 +27,8 @@ Grab the latest build from [Releases](https://github.com/NiteRix/Framer/releases
 
 | You are on | Get |
 |---|---|
-| **Windows** | `Framer-1.3.0-Setup.exe` — run it, restart Premiere |
-| **macOS** | `Framer-1.3.0-portable.zip` — unpack, double-click `Install-Mac.command`, restart Premiere |
+| **Windows** | `Framer-1.3.1-Setup.exe` — run it, restart Premiere |
+| **macOS** | `Framer-1.3.1-portable.zip` — unpack, double-click `Install-Mac.command`, restart Premiere |
 
 The portable zip works on Windows too: unpack it and double-click
 `Install-Windows.bat`. Both install into your own user folder, so there is no
@@ -79,29 +79,35 @@ cd Framer
    numbers that get written into Premiere, so it is not an approximation.
 4. **Build vertical sequence.** A new sequence appears in the project; the
    original is untouched. From a clip, the layers are video-only subclips,
-   filed in a **Framer** bin. From a whole sequence, each layer is that
-   sequence nested. Either way the audio is on A1 once.
+   filed in a **Framer** bin, and the audio is on A1 once. From a whole
+   sequence, every cut is rebuilt the same way, and the audio edit is copied
+   once.
 
 ### Whole sequences
 
 Cut the stream into one horizontal sequence first, then press **Use whole
-sequence** with that sequence open. Framer nests it on each layer track of the
-new vertical sequence, so every cut, transition and audio edit inside it comes
-along, and one build reframes the lot. Detection samples frames from across
-the whole sequence.
+sequence** with that sequence open. One build rebuilds the edit in the vertical
+sequence: every cut on the bottom video track becomes its own clip again, at
+the same place and with the same in and out points, on every layer track, and
+each one gets the same crop and framing. You can still see, trim and move each
+cut. Detection samples frames from across the whole sequence.
 
-- The same gameplay and webcam boxes apply to every clip, so this is for
-  clips recorded with the same layout. A clip with the webcam somewhere else
-  needs its own build, or a hand fix inside the vertical sequence.
+- The audio edit is copied once, clip for clip and track for track, so music
+  on A2 stays on A2.
+- Each cut is a video-only subclip, and each audio clip an audio-only one,
+  filed in **Framer > _the vertical sequence's name_**.
+- The same gameplay and webcam boxes apply to every cut, so this is for
+  clips recorded with the same layout. A cut with the webcam somewhere else
+  needs a hand fix, or its own build.
+- Only the bottom video track that has clips is copied. Clips above it
+  (titles, overlays), graphics with no media, nested sequences and disabled
+  clips are left out, and the panel says how many.
+- Transitions, speed changes and audio levels are not copied: each cut comes
+  across as a plain clip at 100%. A cut with a speed change is flagged in the
+  log.
 - The whole sequence is used, start to end; **Match clip trim** does not apply.
-  Trim the vertical sequence afterwards, or cut the horizontal one first.
-- Edits made later inside the horizontal sequence show up in the vertical one,
-  because it is nested rather than copied.
-- The timeline's **Insert and overwrite sequences as nests or individual
-  clips** switch (the first button under the timecode) must be on, which is
-  Premiere's default. If it is off, Framer stops and says so.
-- Focus moments work as usual: add edits in the vertical sequence and switch
-  the piece in between.
+- On a Premiere build that cannot make subclips, the sequence is nested on
+  each layer instead, as one clip per layer.
 
 ### The full frame stays on every layer
 
@@ -160,8 +166,8 @@ Output presets cover 9:16, 4:5 and 1:1.
 
 ## How it works
 
-Each layer is another copy of the source clip (or the nested source sequence) on
-its own video track, shaped by three parameters:
+Each layer is another copy of the source clip (or of every cut in the source
+sequence) on its own video track, shaped by three parameters:
 
 - **Crop** (Left/Top/Right/Bottom) discards the parts of the frame that would
   otherwise show over another layer. The

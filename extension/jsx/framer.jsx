@@ -22,7 +22,7 @@
 // Small helpers (ES3 - no forEach/map/indexOf on arrays, no let/const)
 // ---------------------------------------------------------------------------
 
-var FRAMER_VERSION = '1.3.0';
+var FRAMER_VERSION = '1.3.1';
 
 function fLog(log, msg) {
     if (log) { log.push(String(msg)); }
@@ -869,19 +869,49 @@ function fFramerBin(log) {
 }
 
 /** `base`, or `base` with a number on it if the project already has that name. */
-function fUniqueName(base) {
+function fUniqueName(base, taken) {
+    if (!taken) { taken = fNamesInProject(); }
+    var name = base;
+    if (taken[name]) {
+        for (var n = 2; n < 1000; n++) {
+            var candidate = base.replace(/\)$/, ' ' + n + ')');
+            if (candidate === base) { candidate = base + ' ' + n; }
+            if (!taken[candidate]) { name = candidate; break; }
+        }
+    }
+    taken[name] = true;
+    return name;
+}
+
+/** Every name in the project, as a lookup. Walk it once per build and share it. */
+function fNamesInProject() {
     var items = fAllProjectItems(app.project.rootItem, []);
     var taken = {};
     for (var i = 0; i < items.length; i++) {
         taken[fStr(fSafe(function () { return items[i].name; }, ''))] = true;
     }
-    if (!taken[base]) { return base; }
-    for (var n = 2; n < 1000; n++) {
-        var candidate = base.replace(/\)$/, ' ' + n + ')');
-        if (candidate === base) { candidate = base + ' ' + n; }
-        if (!taken[candidate]) { return candidate; }
+    return taken;
+}
+
+/** A bin called `name` inside `parent`, made if it is not there yet. */
+function fChildBin(parent, name, log) {
+    if (!parent) { return null; }
+    var binType = fSafe(function () { return ProjectItemType.BIN; }, 2);
+    function find() {
+        var n = fSafe(function () { return parent.children.numItems; }, 0);
+        for (var i = 0; i < n; i++) {
+            var child = fSafe(function () { return parent.children[i]; }, null);
+            if (child && fSafe(function () { return child.type; }, -1) === binType &&
+                fSafe(function () { return child.name; }, '') === name) { return child; }
+        }
+        return null;
     }
-    return base;
+    var bin = find();
+    if (bin) { return bin; }
+    var made = fSafe(function () { return parent.createBin(name); }, null);
+    bin = (made && fSafe(function () { return made.name; }, '')) ? made : find();
+    if (!bin) { fLog(log, 'could not create the bin "' + name + '"'); }
+    return bin;
 }
 
 /**
@@ -889,12 +919,13 @@ function fUniqueName(base) {
  * only audio, or both. It goes in the Framer bin. Returns null when this build
  * cannot make one; the caller then falls back to the clip itself.
  */
-function fCreateSubclip(projectItem, baseName, range, takeVideo, takeAudio, log) {
-    if (!fSafe(function () { return typeof projectItem.createSubClip === 'function'; }, false)) {
+function fCreateSubclip(projectItem, baseName, range, takeVideo, takeAudio, log, opts) {
+    opts = opts || {};
+    if (!fCanSubclip(projectItem)) {
         fLog(log, 'this build has no ProjectItem.createSubClip');
         return null;
     }
-    var name = fUniqueName(baseName);
+    var name = fUniqueName(baseName, opts.taken);
     var start = new Time();
     start.seconds = Number(range.inPoint);
     var end = new Time();
@@ -920,10 +951,160 @@ function fCreateSubclip(projectItem, baseName, range, takeVideo, takeAudio, log)
         return null;
     }
 
-    var bin = fFramerBin(log);
+    var bin = opts.bin || fFramerBin(log);
     if (bin) { fSafe(function () { sub.moveBin(bin); return true; }, false); }
-    fLog(log, 'created subclip "' + name + '"');
+    if (!opts.quiet) { fLog(log, 'created subclip "' + name + '"'); }
     return sub;
+}
+
+function fCanSubclip(projectItem) {
+    return fSafe(function () { return typeof projectItem.createSubClip === 'function'; }, false);
+}
+
+// ---------------------------------------------------------------------------
+// Whole sequence, clip by clip
+// ---------------------------------------------------------------------------
+
+/** Half a frame at 30 fps: close enough to call two times the same. */
+var F_TIME_TOLERANCE = 0.017;
+
+/** The clip on `track` that starts at `at` seconds, and its index there. */
+function fClipStartingAt(track, at) {
+    var clips = fSafe(function () { return track.clips; }, null);
+    var n = clips ? fSafe(function () { return clips.numItems; }, 0) : 0;
+    for (var i = 0; i < n; i++) {
+        var clip = fSafe(function () { return clips[i]; }, null);
+        var start = clip ? fSafe(function () { return clip.start.seconds; }, null) : null;
+        if (start !== null && Math.abs(start - at) < F_TIME_TOLERANCE) { return { item: clip, index: i }; }
+    }
+    return null;
+}
+
+/**
+ * Overwrite `item` onto `track` at `at` seconds. Builds differ on whether the
+ * time is seconds or a Time object, so try seconds and check where it landed,
+ * then a Time object. Returns {item, index} of the placed clip, or null.
+ */
+function fPlaceAt(track, item, at) {
+    if (fClipStartingAt(track, at)) { return null; }   // something is already there
+    fSafe(function () { track.overwriteClip(item, at); return true; }, false);
+    var placed = fClipStartingAt(track, at);
+    if (placed) { return placed; }
+    var t = new Time();
+    t.seconds = at;
+    fSafe(function () { track.overwriteClip(item, t); return true; }, false);
+    return fClipStartingAt(track, at);
+}
+
+/**
+ * The clips of a sequence, as pieces to rebuild: every clip on the lowest
+ * video track that has any (the edit), and every clip on every audio track.
+ * Clips the rebuild cannot copy are counted, not silently dropped.
+ */
+function fSequencePieces(seq, log) {
+    var out = { video: [], audio: [], skipped: { otherTracks: 0, noMedia: 0, nested: 0, disabled: 0 }, editTrack: -1 };
+
+    function piece(ti, kind, trackIndex) {
+        if (fSafe(function () { return ti.disabled; }, false) === true) { out.skipped.disabled++; return null; }
+        var pItem = fSafe(function () { return ti.projectItem; }, null);
+        if (!pItem) { out.skipped.noMedia++; return null; }
+        if (fSafe(function () { return pItem.isSequence(); }, false) === true) { out.skipped.nested++; return null; }
+        var p = {
+            projectItem: pItem,
+            name: fSafe(function () { return ti.name; }, '') || fSafe(function () { return pItem.name; }, 'clip'),
+            inPoint: fSafe(function () { return ti.inPoint.seconds; }, 0),
+            outPoint: fSafe(function () { return ti.outPoint.seconds; }, 0),
+            start: fSafe(function () { return ti.start.seconds; }, 0),
+            end: fSafe(function () { return ti.end.seconds; }, 0),
+            track: trackIndex,
+            kind: kind
+        };
+        if (!(p.outPoint > p.inPoint) || !(p.end > p.start)) { out.skipped.noMedia++; return null; }
+        // A speed change makes the source span differ from the time it fills.
+        p.speedChanged = Math.abs((p.outPoint - p.inPoint) - (p.end - p.start)) > 2 * F_TIME_TOLERANCE;
+        return p;
+    }
+
+    function clipsOf(track) {
+        var clips = fSafe(function () { return track.clips; }, null);
+        var n = clips ? fSafe(function () { return clips.numItems; }, 0) : 0;
+        var list = [];
+        for (var c = 0; c < n; c++) {
+            var ti = fSafe(function () { return clips[c]; }, null);
+            if (ti) { list.push(ti); }
+        }
+        return list;
+    }
+
+    var nV = fSafe(function () { return seq.videoTracks.numTracks; }, 0);
+    for (var v = 0; v < nV; v++) {
+        var vClips = clipsOf(seq.videoTracks[v]);
+        if (!vClips.length) { continue; }
+        if (out.editTrack < 0) {
+            out.editTrack = v;
+            for (var i = 0; i < vClips.length; i++) {
+                var vp = piece(vClips[i], 'video', v);
+                if (vp) { out.video.push(vp); }
+            }
+        } else {
+            out.skipped.otherTracks += vClips.length;
+        }
+    }
+
+    var nA = fSafe(function () { return seq.audioTracks.numTracks; }, 0);
+    for (var a = 0; a < nA; a++) {
+        var aClips = clipsOf(seq.audioTracks[a]);
+        for (var j = 0; j < aClips.length; j++) {
+            var ap = piece(aClips[j], 'audio', a);
+            if (ap) { out.audio.push(ap); }
+        }
+    }
+
+    function byStart(x, y) { return x.start - y.start; }
+    out.video.sort(byStart);
+    out.audio.sort(byStart);
+    return out;
+}
+
+/** Make sure the sequence has at least `needed` audio tracks. */
+function fEnsureAudioTracks(seq, needed, log) {
+    var have = fSafe(function () { return seq.audioTracks.numTracks; }, 0);
+    if (have >= needed) { return have; }
+    var missing = needed - have;
+    try {
+        app.enableQE();
+        var qeSeq = qe.project.getActiveSequence();
+        // QE: addTracks(videoCount, videoInsertIndex, audioCount, audioType, audioInsertIndex)
+        qeSeq.addTracks(0, 0, missing, 1, have);
+        fLog(log, 'added ' + missing + ' audio track(s)');
+    } catch (e) {
+        fLog(log, 'could not add audio tracks: ' + e);
+    }
+    return fSafe(function () { return seq.audioTracks.numTracks; }, have);
+}
+
+/**
+ * Copy every source audio clip once, onto the same audio track at the same
+ * time, as an audio-only subclip. Returns how many went in.
+ */
+function fCopySequenceAudio(seq, pieces, subOpts, log) {
+    if (!pieces.length) { fLog(log, 'the source sequence has no audio'); return 0; }
+    var needed = 0;
+    for (var i = 0; i < pieces.length; i++) { needed = Math.max(needed, pieces[i].track + 1); }
+    var have = fEnsureAudioTracks(seq, needed, log);
+
+    var placed = 0, failed = 0;
+    for (var j = 0; j < pieces.length; j++) {
+        var p = pieces[j];
+        var t = (p.track < have) ? p.track : have - 1;
+        var track = fSafe(function () { return seq.audioTracks[t]; }, null);
+        var sub = track ? fCreateSubclip(p.projectItem, p.name + ' - A' + (p.track + 1) + ' audio',
+                                         { inPoint: p.inPoint, outPoint: p.outPoint }, false, true, log, subOpts) : null;
+        if (sub && fPlaceAt(track, sub, p.start)) { placed++; } else { failed++; }
+    }
+    fLog(log, 'copied ' + placed + ' audio clip(s) across ' + needed + ' track(s)' +
+              (failed ? ' - WARNING: ' + failed + ' could not be placed' : ''));
+    return placed;
 }
 
 /** Put `item` at the start of an empty track. Overwrite, so nothing else shifts. */
@@ -1134,36 +1315,80 @@ function framerBuild(planJson) {
             outPoint: fSafe(function () { return projectItem.getOutPoint().seconds; }, 0)
         };
 
-        // --- a video-only copy of the source for the layers --------------
-        // Placing the clip itself brings its audio along on every layer, so the
-        // layers use a video-only subclip and the audio goes in exactly once.
-        var videoItem = (!isSequence && range.outPoint > range.inPoint)
-            ? fCreateSubclip(projectItem, sourceName + ' (Framer video)', range, true, false, log)
-            : null;
-        var layerItem = videoItem || projectItem;
+        // --- what goes on each layer track -------------------------------
+        // A list of pieces {item, at}: one for a clip, one per cut for a whole
+        // sequence. Every layer track gets the same pieces at the same times.
+        var pieces = [];
+        var videoItem = null;
+        var nested = false;
+        var seqPieces = null;
+        var subOpts = null;
+
         if (isSequence) {
-            fLog(log, 'source: the whole sequence "' + sourceName + '", nested once per layer');
-        } else if (videoItem) {
-            fLog(log, 'layers use a video-only subclip, ' + range.inPoint.toFixed(3) + 's - ' +
-                      range.outPoint.toFixed(3) + 's');
+            seqPieces = sourceSeq ? fSequencePieces(sourceSeq, log) : { video: [], audio: [], skipped: {} };
+            var first = seqPieces.video.length ? seqPieces.video[0].projectItem : null;
+            if (!first) {
+                return fError('"' + sourceName + '" has no video clips Framer can copy.', log);
+            }
+            if (fCanSubclip(first)) {
+                subOpts = { taken: fNamesInProject(), quiet: true, bin: null };
+                subOpts.bin = fChildBin(fFramerBin(log), options.sequenceName || (sourceName + ' - Vertical'), log);
+                for (var k = 0; k < seqPieces.video.length; k++) {
+                    var vp = seqPieces.video[k];
+                    var sub = fCreateSubclip(vp.projectItem, vp.name + ' - cut ' + (k + 1),
+                                             { inPoint: vp.inPoint, outPoint: vp.outPoint }, true, false, log, subOpts);
+                    if (!sub) { fLog(log, 'WARNING: could not copy cut ' + (k + 1) + ' (' + vp.name + ') - left out'); continue; }
+                    if (vp.speedChanged) {
+                        fLog(log, 'WARNING: cut ' + (k + 1) + ' (' + vp.name + ') has a speed change, which is not ' +
+                                  'copied - it plays at 100% and may be cut short or leave a gap');
+                    }
+                    pieces.push({ item: sub, at: vp.start });
+                }
+                fLog(log, 'source: the whole sequence "' + sourceName + '", ' + pieces.length + ' cut(s) from V' +
+                          (seqPieces.editTrack + 1) + ', rebuilt clip by clip');
+            } else {
+                // No subclips on this build: nest the sequence instead, one clip per layer.
+                nested = true;
+                pieces.push({ item: projectItem, at: 0 });
+                fLog(log, 'WARNING: this Premiere cannot make subclips, so the sequence is nested on each ' +
+                          'layer instead of rebuilt clip by clip');
+            }
+            var sk = seqPieces.skipped;
+            if (sk.otherTracks) { fLog(log, 'WARNING: ' + sk.otherTracks + ' clip(s) above V' + (seqPieces.editTrack + 1) + ' were left out'); }
+            if (sk.noMedia) { fLog(log, 'WARNING: ' + sk.noMedia + ' clip(s) with no media (titles, graphics) were left out'); }
+            if (sk.nested) { fLog(log, 'WARNING: ' + sk.nested + ' nested sequence clip(s) were left out'); }
+            if (sk.disabled) { fLog(log, sk.disabled + ' disabled clip(s) were left out'); }
         } else {
-            fLog(log, 'no video-only subclip - placing the clip itself and removing the extra audio afterwards');
-            if (trim) {
-                // Without a subclip, the trim is applied to the project item and restored afterwards.
-                restore = {
-                    item: projectItem,
-                    inPoint: fSafe(function () { return projectItem.getInPoint().seconds; }, null),
-                    outPoint: fSafe(function () { return projectItem.getOutPoint().seconds; }, null)
-                };
-                var setIn = fSafe(function () { projectItem.setInPoint(trim.inPoint, 4); return true; }, false);
-                if (!setIn) { setIn = fSafe(function () { projectItem.setInPoint(trim.inPoint); return true; }, false); }
-                var setOut = fSafe(function () { projectItem.setOutPoint(trim.outPoint, 4); return true; }, false);
-                if (!setOut) { setOut = fSafe(function () { projectItem.setOutPoint(trim.outPoint); return true; }, false); }
-                fLog(log, (setIn && setOut)
-                    ? ('trimmed source to ' + trim.inPoint.toFixed(3) + 's - ' + trim.outPoint.toFixed(3) + 's')
-                    : 'WARNING: could not apply the trim - the full clip will be used');
+            // Placing the clip itself brings its audio along on every layer, so the
+            // layers use a video-only subclip and the audio goes in exactly once.
+            videoItem = (range.outPoint > range.inPoint)
+                ? fCreateSubclip(projectItem, sourceName + ' (Framer video)', range, true, false, log)
+                : null;
+            pieces.push({ item: videoItem || projectItem, at: 0 });
+            if (videoItem) {
+                fLog(log, 'layers use a video-only subclip, ' + range.inPoint.toFixed(3) + 's - ' +
+                          range.outPoint.toFixed(3) + 's');
+            } else {
+                fLog(log, 'no video-only subclip - placing the clip itself and removing the extra audio afterwards');
+                if (trim) {
+                    // Without a subclip, the trim is applied to the project item and restored afterwards.
+                    restore = {
+                        item: projectItem,
+                        inPoint: fSafe(function () { return projectItem.getInPoint().seconds; }, null),
+                        outPoint: fSafe(function () { return projectItem.getOutPoint().seconds; }, null)
+                    };
+                    var setIn = fSafe(function () { projectItem.setInPoint(trim.inPoint, 4); return true; }, false);
+                    if (!setIn) { setIn = fSafe(function () { projectItem.setInPoint(trim.inPoint); return true; }, false); }
+                    var setOut = fSafe(function () { projectItem.setOutPoint(trim.outPoint, 4); return true; }, false);
+                    if (!setOut) { setOut = fSafe(function () { projectItem.setOutPoint(trim.outPoint); return true; }, false); }
+                    fLog(log, (setIn && setOut)
+                        ? ('trimmed source to ' + trim.inPoint.toFixed(3) + 's - ' + trim.outPoint.toFixed(3) + 's')
+                        : 'WARNING: could not apply the trim - the full clip will be used');
+                }
             }
         }
+        if (!pieces.length) { return fError('None of the clips in "' + sourceName + '" could be copied.', log); }
+        var many = pieces.length > 1;
 
         // --- create the vertical sequence ---------------------------------
         var out = plan.output || { width: 1080, height: 1920 };
@@ -1173,7 +1398,7 @@ function framerBuild(planJson) {
 
         fEnsureVideoTracks(seq, plan.layers.length, log);
 
-        // --- stack one copy of the clip per layer -------------------------
+        // --- lay the pieces on every layer track ---------------------------
         var results = [];
         var placed = 0;
 
@@ -1188,12 +1413,17 @@ function framerBuild(planJson) {
                 continue;
             }
 
-            if (!fPlaceOnTrack(track, layerItem)) {
+            var starts = [];
+            for (var q = 0; q < pieces.length; q++) {
+                var got = (!many && pieces[q].at === 0) ? fPlaceOnTrack(track, pieces[q].item) : !!fPlaceAt(track, pieces[q].item, pieces[q].at);
+                if (got) { starts.push(pieces[q].at); }
+            }
+            if (!starts.length) {
                 fLog(log, 'WARNING: could not place the ' + layer.role + ' layer on V' + (trackIndex + 1));
                 results.push({ role: layer.role, track: trackIndex + 1, placed: false, reason: 'insert failed' });
                 continue;
             }
-            if (isSequence && !fPlacedAsNest(track)) {
+            if (nested && !fPlacedAsNest(track)) {
                 return fError('Premiere put the clips from "' + sourceName + '" in one by one instead of nesting ' +
                               'the sequence. In the timeline, switch on "Insert and overwrite sequences as nests ' +
                               'or individual clips" (the first button under the timecode), delete the ' +
@@ -1201,38 +1431,59 @@ function framerBuild(planJson) {
             }
             placed++;
 
-            // Effects must exist before their parameters can be written.
-            if (layer.crop) { fAddVideoEffect(trackIndex, FX_NAMES.crop, log); }
-            if (layer.blur > 0) { fAddVideoEffect(trackIndex, FX_NAMES.blur, log); }
-            if (layer.shadow) { fAddVideoEffect(trackIndex, FX_NAMES.shadow, log); }
+            var transformedAll = true, firstApplied = null, total = 0;
+            for (var r = 0; r < starts.length; r++) {
+                var at = fClipStartingAt(track, starts[r]);
+                if (!at) { transformedAll = false; continue; }
 
-            var trackItem = fSafe(function () { return seq.videoTracks[trackIndex].clips[0]; }, null);
-            if (!trackItem) {
-                fLog(log, 'WARNING: placed the ' + layer.role + ' layer but could not read it back');
-                results.push({ role: layer.role, track: trackIndex + 1, placed: true, transformed: false });
-                continue;
+                // Effects must exist before their parameters can be written.
+                // With many cuts, keep only the warnings from each clip.
+                var fxLog = many ? [] : log;
+                if (layer.crop) { fAddVideoEffect(trackIndex, FX_NAMES.crop, fxLog, at.index); }
+                if (layer.blur > 0) { fAddVideoEffect(trackIndex, FX_NAMES.blur, fxLog, at.index); }
+                if (layer.shadow) { fAddVideoEffect(trackIndex, FX_NAMES.shadow, fxLog, at.index); }
+                if (many) {
+                    for (var w = 0; w < fxLog.length; w++) {
+                        if (/WARNING|could not|found no/.test(fxLog[w])) { fLog(log, fxLog[w]); }
+                    }
+                }
+
+                // Read it back after the effects went on.
+                var trackItem = fSafe(function () { return track.clips[at.index]; }, null) || at.item;
+                var applied = fApplyLayerTransform(trackItem, layer, cropUnits, log);
+                if (!firstApplied) { firstApplied = applied; }
+                if (!(applied.scale && applied.position)) { transformedAll = false; }
+
+                if (options.colorLabels !== false) {
+                    var label = (layer.role === 'webcam') ? 4 : (layer.role === 'gameplay' ? 2 : 8);
+                    fSafe(function () { trackItem.setColorLabel(label); return true; }, false);
+                }
+                total += fSafe(function () { return trackItem.end.seconds - trackItem.start.seconds; }, 0);
             }
-
-            var applied = fApplyLayerTransform(trackItem, layer, cropUnits, log);
-
-            if (options.colorLabels !== false) {
-                var label = (layer.role === 'webcam') ? 4 : (layer.role === 'gameplay' ? 2 : 8);
-                fSafe(function () { trackItem.setColorLabel(label); return true; }, false);
+            if (many) {
+                fLog(log, layer.role + ' layer: ' + starts.length + ' of ' + pieces.length + ' cut(s) on V' + (trackIndex + 1));
             }
 
             results.push({
                 role: layer.role,
                 track: trackIndex + 1,
                 placed: true,
-                transformed: applied.scale && applied.position,
-                applied: applied,
+                pieces: starts.length,
+                missing: pieces.length - starts.length,
+                transformed: transformedAll,
+                applied: firstApplied,
                 cropped: !!layer.crop,
-                duration: fSafe(function () { return trackItem.end.seconds - trackItem.start.seconds; }, null)
+                duration: total
             });
         }
 
         // --- audio: exactly one copy, or none -----------------------------
-        var audio = fSettleAudio(seq, projectItem, sourceName, range, wantAudio, log, isSequence);
+        var audio;
+        if (isSequence && !nested) {
+            audio = { count: wantAudio ? fCopySequenceAudio(seq, seqPieces.audio, subOpts, log) : 0 };
+        } else {
+            audio = fSettleAudio(seq, projectItem, sourceName, range, wantAudio, log, isSequence);
+        }
         if (!placed) { return fError('No layers could be placed in the new sequence.', log); }
 
         return fResult({
@@ -1248,8 +1499,11 @@ function framerBuild(planJson) {
             placed: placed,
             audio: audio.count > 0,
             audioClips: audio.count,
-            subclip: !!videoItem,
+            subclip: !!videoItem || (isSequence && !nested),
             source: isSequence ? 'sequence' : 'clip',
+            nested: nested,
+            cuts: pieces.length,
+            skipped: seqPieces ? seqPieces.skipped : null,
             duration: range.outPoint - range.inPoint
         }, log);
 

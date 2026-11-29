@@ -984,15 +984,31 @@
       saveBuildRecord(res.sequence, record);
       var failed = res.layers.filter(function (r) { return !r.placed || r.transformed === false; });
       var summary = 'Built "' + res.sequence.name + '" at ' + res.sequence.width + ' x ' + res.sequence.height +
-                    ' with ' + res.placed + ' layer(s)' +
-                    (res.source === 'sequence' ? ', from the whole sequence (' + (res.duration || 0).toFixed(1) + 's).' : '.');
-      if (res.audioClips > 1) {
+                    ' with ' + res.placed + ' layer(s)';
+      var attention = false;
+      if (res.source !== 'sequence') {
+        summary += '.';
+      } else if (res.nested) {
+        summary += ', with the whole sequence nested on each one (this Premiere cannot make subclips).';
+        attention = true;
+      } else {
+        summary += ', ' + res.cuts + ' cut' + (res.cuts === 1 ? '' : 's') + ' on each, where they were in "' +
+                   state.source.name + '".';
+      }
+      var sk = res.skipped || {};
+      var left = (sk.otherTracks || 0) + (sk.noMedia || 0) + (sk.nested || 0);
+      if (left) {
+        summary += ' ' + left + ' clip' + (left === 1 ? '' : 's') + ' (upper tracks, titles or nested sequences) ' +
+                   'were left out - see Advanced > log.';
+        attention = true;
+      }
+      if (res.source !== 'sequence' && res.audioClips > 1) {
         summary += ' The audio is on ' + res.audioClips + ' tracks - see Advanced > log.';
       }
       if (failed.length) {
         setStatus(summary + ' ' + failed.length + ' layer(s) need a look - see Advanced > log.', 'warn');
       } else {
-        setStatus(summary, res.audioClips > 1 ? 'warn' : 'ok');
+        setStatus(summary, attention || (res.source !== 'sequence' && res.audioClips > 1) ? 'warn' : 'ok');
       }
       log('build: ' + JSON.stringify(res.layers));
     }).catch(function (err) {

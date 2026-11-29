@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.3.1
+
+**Use whole sequence** now rebuilds the edit clip by clip instead of nesting
+the sequence. In 1.3.0 each layer was the whole sequence as one nested clip,
+so you could not see where one cut ended and the next began.
+
+- Every cut on the bottom video track becomes its own clip again, at the same
+  place and with the same in and out points, on every layer track, and each
+  gets the same crop and framing.
+- The audio edit is copied once, clip for clip and track for track.
+- The cuts and audio clips are video-only and audio-only subclips, filed in
+  **Framer > _the vertical sequence's name_**.
+- Clips above the bottom video track, graphics with no media, nested
+  sequences and disabled clips are left out, and the panel says how many.
+  Transitions, speed changes and audio levels are not copied.
+- With many cuts, the log gets one line per layer instead of one per effect.
+- Nesting is still used, as a fallback, on a Premiere build that cannot make
+  subclips.
+
 ## 1.3.0
 
 ### Build a whole sequence at once

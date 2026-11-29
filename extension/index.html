@@ -27,9 +27,10 @@
       title="Reframe every clip in the open sequence at once, into one vertical sequence">Use whole sequence</button>
     <button id="btn-frame" class="ghost" disabled>Reload frame</button>
   </div>
-  <p class="hint"><strong>Use whole sequence</strong> takes the sequence open in the timeline,
-    with all its cuts, and builds one vertical sequence from it. The same boxes are used
-    for every clip, so it suits clips recorded with the same layout.</p>
+  <p class="hint"><strong>Use whole sequence</strong> takes the sequence open in the timeline
+    and rebuilds its edit in one vertical sequence: every cut stays its own clip, in the same
+    place, on every layer. The same boxes are used for every cut, so it suits clips recorded
+    with the same layout.</p>
   <dl class="facts">
     <dt>Source</dt><dd id="fact-name">&mdash;</dd>
     <dt>Size</dt><dd id="fact-size">&mdash;</dd>
@@ -162,8 +163,9 @@
   </label>
   <button id="btn-build" class="primary big" disabled>Build vertical sequence</button>
   <p class="hint">Creates a new sequence and leaves the original untouched. From a clip, the layers
-    are video-only subclips (in a <strong>Framer</strong> bin). From a whole sequence, each layer
-    is that sequence nested. Either way the audio is on A1 exactly once.</p>
+    are video-only subclips (in a <strong>Framer</strong> bin). From a whole sequence, every cut is
+    copied the same way, into a bin named after the new sequence, and its audio edit is
+    copied once, track for track.</p>
   <p class="hint">Premiere's <strong>Preferences &gt; Media &gt; Default Media Scaling</strong> must be
     <strong>None</strong>. On any other setting Premiere rescales inserted clips itself and the
     layers will not match this preview.</p>

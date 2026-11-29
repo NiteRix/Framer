@@ -14,8 +14,10 @@
  * opts.unlink     false for a build without Sequence.unlinkSelection
  * opts.hasAudio   false for a clip with no hasAudio() - Premiere's real DOM
  * opts.silent     true for a source with no audio stream
- * opts.edited     true to give the source sequence a second cut, so it holds
- *                 two clips and runs 0-50s
+ * opts.edited     true to make the source sequence an edit: V1 holds
+ *                 capture.mp4 5-25s at 0-20s and capture-2.mp4 0-20s at
+ *                 20-40s (each with its audio on A1), music.wav on A2 0-40s,
+ *                 and a title on V2
  * opts.nestAsClips true for a timeline whose "insert sequences as nests"
  *                 switch is off: placing a sequence lays out its clips instead
  *
@@ -97,20 +99,21 @@ function create(opts) {
       }
     }, props);
     item.children = collection([]);
+    if (opts.subclips !== false) {
+      item.createSubClip = function (name, start, end, hard, takeVideo, takeAudio) {
+        if (this._sequence) { return null; }   // Premiere cannot subclip a sequence
+        var sub = projectItem({
+          name: name, _in: toSeconds(start), _out: toSeconds(end),
+          _video: !!takeVideo && this._video, _audio: !!takeAudio && this._audio, _subclipOf: this
+        });
+        rootChildren.push(sub);
+        return sub;
+      };
+    }
     return item;
   }
 
   var source = projectItem({ name: 'capture.mp4', _audio: !opts.silent });
-  if (opts.subclips !== false) {
-    source.createSubClip = function (name, start, end, hard, takeVideo, takeAudio) {
-      var sub = projectItem({
-        name: name, _in: toSeconds(start), _out: toSeconds(end),
-        _video: !!takeVideo, _audio: !!takeAudio && this._audio, _subclipOf: this
-      });
-      rootChildren.push(sub);
-      return sub;
-    };
-  }
   rootChildren.push(source);
   if (opts.hasAudio === false) { delete source.hasAudio; }
 
@@ -120,6 +123,13 @@ function create(opts) {
       var bin = projectItem({ name: name, type: 2, _video: false, _audio: false });
       bin._children = [];
       bin.children = collection(bin._children);
+      bin.createBin = function (child) {
+        var inner = projectItem({ name: child, type: 2, _video: false, _audio: false });
+        inner._children = [];
+        inner.children = collection(inner._children);
+        bin._children.push(inner);
+        return inner;
+      };
       rootChildren.push(bin);
       return bin;
     }
@@ -178,6 +188,7 @@ function create(opts) {
         placed = trackItem(seq, item, kind, start, end);
         placed._track = t;
         t._clips.push(placed);
+        t._clips.sort(function (a, b) { return a.start.seconds - b.start.seconds; });
       }
       // Premiere brings the other stream along, onto the matching track.
       var otherKind = kind === 'Video' ? 'Audio' : 'Video';
@@ -188,6 +199,7 @@ function create(opts) {
         var partner = trackItem(seq, item, otherKind, start, end);
         partner._track = others[index];
         others[index]._clips.push(partner);
+        others[index]._clips.sort(function (a, b) { return a.start.seconds - b.start.seconds; });
         if (placed) { placed._link = partner; partner._link = placed; }
       }
     }
@@ -252,10 +264,22 @@ function create(opts) {
   var original = sequence('capture', 1920, 1080);
   original._video[0].overwriteClip(source, 0);
   if (opts.edited) {
-    // A second cut: 20s of a second recording, after the first 30s.
+    // An edit: two cuts on V1 with their audio, music under both, a title on top.
+    original._video[0]._clips.length = 0;
+    original._audio[0]._clips.length = 0;
+    source._in = 5; source._out = 25;
+    original._video[0].overwriteClip(source, 0);
+    source._in = 0; source._out = 30;
     var second = projectItem({ name: 'capture-2.mp4', _out: 20, _audio: !opts.silent });
     rootChildren.push(second);
-    original._video[0].overwriteClip(second, 30);
+    original._video[0].overwriteClip(second, 20);
+    if (!opts.silent) {
+      var music = projectItem({ name: 'music.wav', _out: 40, _video: false, _audio: true });
+      rootChildren.push(music);
+      original._audio[1].overwriteClip(music, 0);
+    }
+    var title = projectItem({ name: 'Title', _out: 5, _audio: false });
+    original._video[1].overwriteClip(title, 2);
   }
 
   var app = {

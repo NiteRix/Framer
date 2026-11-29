@@ -256,7 +256,7 @@ test('Focus refuses a sequence Framer did not build', function () {
 });
 
 /* ---------------------------------------------------------------------- *
- * Whole sequence                                                         *
+ * Whole sequence, rebuilt clip by clip                                   *
  * ---------------------------------------------------------------------- */
 
 /** What the panel sends after Use whole sequence. */
@@ -267,6 +267,10 @@ function sequencePayload(pr, layout, options) {
   return p;
 }
 
+function spans(clips) {
+  return clips.map(function (c) { return c.start.seconds + '-' + c.end.seconds; }).join(' ');
+}
+
 test('inspect in sequence mode reports the whole active sequence', function () {
   var pr = fake.create({ edited: true });
   var res = pr.call('framerInspect', { mode: 'sequence' });
@@ -274,10 +278,9 @@ test('inspect in sequence mode reports the whole active sequence', function () {
   assert.equal(res.source.kind, 'sequence', 'kind');
   assert.equal(res.source.name, 'capture', 'named after the sequence');
   assert.equal(res.source.sequenceId, pr.original.sequenceID, 'carries the sequence id');
-  assert.equal(res.source.nodeId, pr.original.projectItem.nodeId, 'and its project item');
   assert.equal(res.source.width, 1920, 'frame width');
   assert.equal(res.source.height, 1080, 'frame height');
-  assert.close(res.source.seqEnd, 50, 1e-6, 'runs to the end of the last cut');
+  assert.close(res.source.seqEnd, 40, 1e-6, 'runs to the end of the last cut');
   assert.equal(res.source.seqStart, 0, 'from the start');
 });
 
@@ -305,41 +308,80 @@ test('inspect in sequence mode refuses a sequence that is already vertical', fun
   assert.ok(/already vertical/.test(res.error), res.error);
 });
 
-test('build from a whole sequence nests it once per layer, in one sequence', function () {
+test('build from a whole sequence keeps every cut as its own clip, on every layer', function () {
   var pr = fake.create({ edited: true });
   var res = pr.call('framerBuild', sequencePayload(pr, 'blur'));
   assert.ok(res.ok, 'built: ' + res.error + ' ' + JSON.stringify(res.log));
   assert.equal(res.source, 'sequence', 'host says it built from a sequence');
+  assert.equal(res.nested, false, 'not nested');
+  assert.equal(res.cuts, 2, 'two cuts');
   assert.equal(res.placed, 3, 'three layers');
   for (var t = 0; t < 3; t++) {
     var clips = pr.clipsAt('Video', t);
-    assert.equal(clips.length, 1, 'V' + (t + 1) + ' holds one clip');
-    assert.equal(clips[0].projectItem, pr.original.projectItem, 'V' + (t + 1) + ' is the nested sequence');
-    assert.close(clips[0].end.seconds - clips[0].start.seconds, 50, 1e-6, 'spanning both cuts');
+    assert.equal(spans(clips), '0-20 20-40', 'V' + (t + 1) + ' has both cuts where they were: ' + spans(clips));
+    assert.close(clips[0].inPoint.seconds, 5, 1e-6, 'V' + (t + 1) + ' cut 1 keeps its trim');
+    assert.equal(clips[0].projectItem._subclipOf, pr.source, 'cut 1 is from capture.mp4');
+    assert.equal(clips[1].projectItem._subclipOf.name, 'capture-2.mp4', 'cut 2 is from capture-2.mp4');
+    clips.forEach(function (c) { assert.ok(!c.projectItem._audio, 'video only'); });
+    assert.equal(res.layers[t].pieces, 2, 'host counts both cuts on V' + (t + 1));
   }
-  assert.ok(pr.value(pr.clipsAt('Video', 2)[0], 'Motion', 'Scale') !== 100 ||
-            pr.value(pr.clipsAt('Video', 1)[0], 'Motion', 'Scale') !== 100, 'the layers were transformed');
-  assert.equal(pr.sequence().name, 'Vertical', 'built into the new sequence');
   assert.equal(pr.original._video[0]._clips.length, 2, 'the source sequence is untouched');
 });
 
-test('build from a whole sequence keeps its audio exactly once', function () {
+test('every cut on a layer gets the same framing', function () {
+  var pr = fake.create({ edited: true });
+  var res = pr.call('framerBuild', sequencePayload(pr, 'overlay', { colorLabels: true }));
+  assert.ok(res.ok, 'built');
+  var top = res.layers[res.layers.length - 1];
+  assert.equal(top.role, 'webcam', 'webcam on top');
+  var clips = pr.clipsAt('Video', top.track - 1);
+  assert.equal(clips.length, 2, 'two webcam cuts');
+  ['Scale', 'Position'].forEach(function (name) {
+    assert.equal(JSON.stringify(pr.value(clips[0], 'Motion', name)), JSON.stringify(pr.value(clips[1], 'Motion', name)),
+                 name + ' matches across cuts');
+  });
+  assert.ok(pr.hasEffect(clips[0], 'Crop') && pr.hasEffect(clips[1], 'Crop'), 'both cuts cropped');
+  assert.equal(pr.value(clips[0], 'Crop', 'Bottom'), pr.value(clips[1], 'Crop', 'Bottom'), 'same crop');
+  assert.ok(clips[0]._labels.length && clips[1]._labels.length, 'both colour-labelled');
+  assert.ok(top.transformed, 'host reports every cut transformed');
+});
+
+test('build from a whole sequence copies its audio edit once, track for track', function () {
   var pr = fake.create({ edited: true });
   var res = pr.call('framerBuild', sequencePayload(pr, 'blur'));
   assert.ok(res.ok, 'built');
-  assert.equal(pr.audioClips(), 1, 'one audio clip: ' + JSON.stringify(res.log));
-  assert.equal(pr.clipsAt('Audio', 0).length, 1, 'on A1');
-  assert.equal(pr.clipsAt('Audio', 0)[0].projectItem, pr.original.projectItem, 'the nest\'s audio');
-  for (var t = 0; t < 3; t++) {
-    assert.equal(pr.clipsAt('Video', t).length, 1, 'V' + (t + 1) + ' kept its layer');
-  }
+  assert.equal(spans(pr.clipsAt('Audio', 0)), '0-20 20-40', 'A1 has both cuts\' audio: ' + JSON.stringify(res.log));
+  assert.equal(spans(pr.clipsAt('Audio', 1)), '0-40', 'A2 has the music');
+  assert.equal(pr.audioClips(), 3, 'nothing doubled');
+  assert.equal(res.audioClips, 3, 'and the host says so');
+  assert.close(pr.clipsAt('Audio', 0)[0].inPoint.seconds, 5, 1e-6, 'the audio keeps the trim too');
 });
 
-test('build from a whole sequence makes no subclips', function () {
+test('a whole-sequence build files its subclips in a bin named after the vertical sequence', function () {
   var pr = fake.create({ edited: true });
   pr.call('framerBuild', sequencePayload(pr, 'overlay'));
-  var bins = pr.root._children.filter(function (c) { return c.type === 2 && c.name === 'Framer'; });
-  assert.equal(bins.length ? bins[0]._children.length : 0, 0, 'nothing filed in a Framer bin');
+  var framer = pr.root._children.filter(function (c) { return c.type === 2 && c.name === 'Framer'; })[0];
+  assert.ok(framer, 'a Framer bin');
+  var inner = framer._children.filter(function (c) { return c.type === 2 && c.name === 'Vertical'; })[0];
+  assert.ok(inner, 'with a "Vertical" bin inside');
+  assert.equal(inner._children.length, 5, '2 video + 3 audio subclips: ' +
+               inner._children.map(function (c) { return c.name; }).join(', '));
+});
+
+test('a whole-sequence build reports the clips it left out', function () {
+  var pr = fake.create({ edited: true });
+  var res = pr.call('framerBuild', sequencePayload(pr, 'overlay'));
+  assert.equal(res.skipped.otherTracks, 1, 'the title on V2');
+  assert.ok(res.log.some(function (l) { return /1 clip\(s\) above V1 were left out/.test(l); }), JSON.stringify(res.log));
+});
+
+test('disabled cuts stay out of the vertical sequence', function () {
+  var pr = fake.create({ edited: true });
+  pr.original._video[0]._clips[1].disabled = true;
+  var res = pr.call('framerBuild', sequencePayload(pr, 'overlay'));
+  assert.ok(res.ok, 'built');
+  assert.equal(spans(pr.clipsAt('Video', 0)), '0-20', 'only the enabled cut');
+  assert.equal(res.skipped.disabled, 1, 'counted');
 });
 
 test('build from a whole sequence with Keep audio off has no audio', function () {
@@ -347,22 +389,15 @@ test('build from a whole sequence with Keep audio off has no audio', function ()
   var res = pr.call('framerBuild', sequencePayload(pr, 'overlay', { includeAudio: false }));
   assert.ok(res.ok, 'built');
   assert.equal(pr.audioClips(), 0, 'no audio');
+  assert.equal(spans(pr.clipsAt('Video', 0)), '0-20 20-40', 'the cuts are still there');
 });
 
 test('build from a silent sequence says so and adds nothing', function () {
   var pr = fake.create({ edited: true, silent: true });
-  pr.original._audio.forEach(function (tr) { tr._clips.length = 0; });
   var res = pr.call('framerBuild', sequencePayload(pr, 'overlay'));
   assert.ok(res.ok, 'built');
   assert.equal(pr.audioClips(), 0, 'no audio');
   assert.ok(res.log.some(function (l) { return /source sequence has no audio/.test(l); }), JSON.stringify(res.log));
-});
-
-test('build from a whole sequence stops with a fix when Premiere will not nest it', function () {
-  var pr = fake.create({ edited: true, nestAsClips: true });
-  var res = pr.call('framerBuild', sequencePayload(pr, 'overlay'));
-  assert.ok(!res.ok, 'refused');
-  assert.ok(/Insert and overwrite sequences as nests/.test(res.error), res.error);
 });
 
 test('build ignores a trim when the source is a whole sequence', function () {
@@ -371,8 +406,28 @@ test('build ignores a trim when the source is a whole sequence', function () {
   p.trim = { inPoint: 4, outPoint: 9 };
   var res = pr.call('framerBuild', p);
   assert.ok(res.ok, 'built');
-  var layer = pr.clipsAt('Video', 0)[0];
-  assert.close(layer.end.seconds - layer.start.seconds, 50, 1e-6, 'the full sequence');
+  assert.equal(spans(pr.clipsAt('Video', 0)), '0-20 20-40', 'the whole edit');
+});
+
+test('without subclips, a whole sequence is nested on each layer instead', function () {
+  var pr = fake.create({ edited: true, subclips: false });
+  var res = pr.call('framerBuild', sequencePayload(pr, 'overlay'));
+  assert.ok(res.ok, 'built: ' + res.error);
+  assert.equal(res.nested, true, 'reports the fallback');
+  for (var t = 0; t < 2; t++) {
+    var clips = pr.clipsAt('Video', t);
+    assert.equal(clips.length, 1, 'one clip on V' + (t + 1));
+    assert.equal(clips[0].projectItem, pr.original.projectItem, 'the nested sequence');
+  }
+  assert.equal(pr.audioClips(), 1, 'its audio once');
+  assert.ok(res.log.some(function (l) { return /cannot make subclips/.test(l); }), 'says why');
+});
+
+test('the nested fallback stops with a fix when Premiere will not nest', function () {
+  var pr = fake.create({ edited: true, subclips: false, nestAsClips: true });
+  var res = pr.call('framerBuild', sequencePayload(pr, 'overlay'));
+  assert.ok(!res.ok, 'refused');
+  assert.ok(/Insert and overwrite sequences as nests/.test(res.error), res.error);
 });
 
 test('stills refuse to render a sequence other than the source', function () {
