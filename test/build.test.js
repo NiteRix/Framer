@@ -82,6 +82,41 @@ test('build leaves no audio when Keep audio is off', function () {
   });
 });
 
+test('build keeps the audio when the clip has no hasAudio(), as on Premiere\'s real DOM', function () {
+  // The 1.2.0 field report: every video layer, no audio. hasAudio() threw,
+  // the build read that as "no audio" and never placed any.
+  [true, false].forEach(function (subclips) {
+    var pr = fake.create({ hasAudio: false, subclips: subclips });
+    var res = pr.call('framerBuild', payload(plan('split', { options: { gap: 40 } })));
+    assert.ok(res.ok, 'built: ' + res.error);
+    assert.equal(pr.audioClips(), 1, 'one audio clip (subclips ' + subclips + '): ' + JSON.stringify(res.log));
+    assert.equal(pr.clipsAt('Audio', 0).length, 1, 'on A1 (subclips ' + subclips + ')');
+    assert.ok(res.audio, 'the host reports audio (subclips ' + subclips + ')');
+    for (var t = 0; t < 3; t++) {
+      assert.equal(pr.clipsAt('Video', t).length, 1, 'V' + (t + 1) + ' has its layer (subclips ' + subclips + ')');
+    }
+  });
+});
+
+test('build of a silent clip with no hasAudio() adds no audio and no warning', function () {
+  var pr = fake.create({ hasAudio: false, silent: true });
+  var res = pr.call('framerBuild', payload(plan('overlay')));
+  assert.ok(res.ok, 'built');
+  assert.equal(pr.audioClips(), 0, 'no audio');
+  assert.equal(res.audio, false, 'reports no audio');
+  assert.ok(!res.log.some(function (l) { return /WARNING: could not add the audio/.test(l); }),
+            'no warning: ' + JSON.stringify(res.log));
+});
+
+test('build leaves no audio when Keep audio is off, even with no hasAudio()', function () {
+  [true, false].forEach(function (subclips) {
+    var pr = fake.create({ hasAudio: false, subclips: subclips });
+    var res = pr.call('framerBuild', payload(plan('overlay'), { includeAudio: false }));
+    assert.ok(res.ok, 'built');
+    assert.equal(pr.audioClips(), 0, 'no audio (subclips ' + subclips + ')');
+  });
+});
+
 test('build trims through the subclip and leaves the source clip alone', function () {
   var pr = fake.create();
   var res = pr.call('framerBuild', payload(plan('overlay'), {}, { inPoint: 4, outPoint: 9.5 }));

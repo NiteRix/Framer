@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.1
+
+Fixes **Build vertical sequence** leaving the audio behind: the new sequence
+had every video layer and no audio.
+
+The build only added audio if `projectItem.hasAudio()` returned true. That
+method is not part of Premiere's ExtendScript DOM, so the call threw, the
+error was swallowed and read as "no audio", and the audio-only subclip never
+went onto A1. On a Premiere without subclips it went further and removed the
+audio every layer had brought along.
+
+- Only a definite "no audio" from the source skips the audio now. When the
+  clip cannot say, the audio goes on A1 once, as intended.
+- A clip that really has no audio still builds cleanly, with no warning.
+- The test fake now has a clip without `hasAudio()`, the way Premiere's real
+  DOM does. That gap is why the 1.2.0 tests passed.
+
 ## 1.2.0
 
 ### Safe zones

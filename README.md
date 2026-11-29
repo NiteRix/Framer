@@ -27,8 +27,8 @@ Grab the latest build from [Releases](https://github.com/NiteRix/Framer/releases
 
 | You are on | Get |
 |---|---|
-| **Windows** | `Framer-1.2.0-Setup.exe` — run it, restart Premiere |
-| **macOS** | `Framer-1.2.0-portable.zip` — unpack, double-click `Install-Mac.command`, restart Premiere |
+| **Windows** | `Framer-1.2.1-Setup.exe` — run it, restart Premiere |
+| **macOS** | `Framer-1.2.1-portable.zip` — unpack, double-click `Install-Mac.command`, restart Premiere |
 
 The portable zip works on Windows too: unpack it and double-click
 `Install-Windows.bat`. Both install into your own user folder, so there is no

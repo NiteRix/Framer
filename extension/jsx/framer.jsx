@@ -22,7 +22,7 @@
 // Small helpers (ES3 - no forEach/map/indexOf on arrays, no let/const)
 // ---------------------------------------------------------------------------
 
-var FRAMER_VERSION = '1.2.0';
+var FRAMER_VERSION = '1.2.1';
 
 function fLog(log, msg) {
     if (log) { log.push(String(msg)); }
@@ -274,7 +274,7 @@ function framerInspect() {
                 seqStart: (src.seqStart === undefined) ? null : src.seqStart,
                 seqEnd: (src.seqEnd === undefined) ? null : src.seqEnd,
                 mediaDuration: duration,
-                hasAudio: fSafe(function () { return src.projectItem.hasAudio(); }, false),
+                hasAudio: fSourceHasAudio(src.projectItem),
                 hasVideo: fSafe(function () { return src.projectItem.hasVideo(); }, true)
             },
             sequence: src.sequence ? {
@@ -830,6 +830,19 @@ function fPlaceOnTrack(track, item) {
     return count() > before;
 }
 
+/**
+ * true / false when the source clip says whether it has audio, null when it
+ * cannot tell. ProjectItem has no hasAudio() in Premiere's ExtendScript DOM,
+ * so "unknown" is the normal answer and must not be read as "no audio".
+ */
+function fSourceHasAudio(projectItem) {
+    if (fSafe(function () { return typeof projectItem.hasAudio === 'function'; }, false)) {
+        var v = fSafe(function () { return projectItem.hasAudio(); }, null);
+        if (v === true || v === false) { return v; }
+    }
+    return null;
+}
+
 /** Every clip on the sequence's audio tracks, bottom track first. */
 function fAudioClips(seq) {
     var found = [];
@@ -902,6 +915,9 @@ function fSettleAudio(seq, projectItem, sourceName, range, wantAudio, log) {
         var a1 = fSafe(function () { return seq.audioTracks[0]; }, null);
         if (audioItem && a1 && fPlaceOnTrack(a1, audioItem)) {
             fLog(log, 'placed the audio once, on A1');
+        } else if (audioItem && fSourceHasAudio(projectItem) === null) {
+            // The audio-only subclip came out empty: the source has no audio.
+            fLog(log, 'the source clip has no audio');
         } else {
             fLog(log, 'WARNING: could not add the audio - drag the clip\'s audio onto A1 by hand');
         }
@@ -973,8 +989,9 @@ function framerBuild(planJson) {
         }
 
         var sourceName = fSafe(function () { return projectItem.name; }, 'clip');
-        var hasAudio = !!fSafe(function () { return projectItem.hasAudio(); }, false);
-        var wantAudio = options.includeAudio !== false && hasAudio;
+        // Only a definite "no audio" skips it: on Premiere's real DOM the
+        // answer is unknown, and treating that as "none" dropped the audio.
+        var wantAudio = options.includeAudio !== false && fSourceHasAudio(projectItem) !== false;
 
         // --- the span of the source to use -------------------------------
         var trim = (plan.trim && plan.trim.outPoint > plan.trim.inPoint) ? plan.trim : null;

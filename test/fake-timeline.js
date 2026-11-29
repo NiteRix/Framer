@@ -12,6 +12,8 @@
  *
  * opts.subclips   false for a build without ProjectItem.createSubClip
  * opts.unlink     false for a build without Sequence.unlinkSelection
+ * opts.hasAudio   false for a clip with no hasAudio() - Premiere's real DOM
+ * opts.silent     true for a source with no audio stream
  */
 'use strict';
 
@@ -89,7 +91,7 @@ function create(opts) {
     return item;
   }
 
-  var source = projectItem({ name: 'capture.mp4' });
+  var source = projectItem({ name: 'capture.mp4', _audio: !opts.silent });
   if (opts.subclips !== false) {
     source.createSubClip = function (name, start, end, hard, takeVideo, takeAudio) {
       var sub = projectItem({
@@ -101,6 +103,7 @@ function create(opts) {
     };
   }
   rootChildren.push(source);
+  if (opts.hasAudio === false) { delete source.hasAudio; }
 
   var root = {
     _children: rootChildren,
