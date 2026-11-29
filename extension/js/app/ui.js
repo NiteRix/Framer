@@ -108,7 +108,7 @@
   function $(id) { return document.getElementById(id); }
 
   var el = {};
-  ['status', 'btn-read', 'btn-frame', 'btn-diagnostics', 'fact-name', 'fact-size', 'fact-range',
+  ['status', 'btn-read', 'btn-read-seq', 'btn-frame', 'btn-diagnostics', 'fact-name', 'fact-size', 'fact-range',
    'fact-frame', 'scrub', 'src-w', 'src-h', 'btn-apply-size', 'tab-gameplay', 'tab-webcam',
    'picker', 'btn-detect', 'btn-suggest', 'btn-reset-regions', 'detect-note', 'r-x', 'r-y',
    'r-w', 'r-h', 'layout', 'layout-hint', 'layout-options', 'output', 'composite',
@@ -149,6 +149,9 @@
     var hasFrame = !!state.frameImage;
 
     el['btn-read'].disabled = state.busy;
+    el['btn-read-seq'].disabled = state.busy;
+    // A whole sequence is built end to end; there is no clip trim to match.
+    el['opt-trim'].disabled = isWholeSequence();
     el['btn-frame'].disabled = state.busy || !hasSource;
     el.scrub.disabled = state.busy || !(state.video || (state.frameOrigin === 'premiere' && clipRange()));
     el['btn-detect'].disabled = state.busy || !hasFrame;
@@ -459,19 +462,34 @@
    * Source + reference frame                                           *
    * ------------------------------------------------------------------ */
 
-  function readSelection() {
-    busy(true, 'Reading the selected clip...');
-    host.inspect().then(function (res) {
+  /** True when the source is a whole sequence rather than one clip. */
+  function isWholeSequence() {
+    return !!(state.source && state.source.kind === 'sequence');
+  }
+
+  function readSelection() { readSource('clip'); }
+  function readWholeSequence() { readSource('sequence'); }
+
+  /**
+   * mode 'clip': the clip selected on the timeline or in the Project panel.
+   * mode 'sequence': the whole active sequence, every cut in it, built in one go.
+   */
+  function readSource(mode) {
+    var whole = mode === 'sequence';
+    busy(true, whole ? 'Reading the open sequence...' : 'Reading the selected clip...');
+    (whole ? host.inspect({ mode: 'sequence' }) : host.inspect()).then(function (res) {
       state.source = res.source;
       state.video = null;
       state.frameImage = null;
       state.frameOrigin = '';
 
-      el['fact-name'].textContent = res.source.name || '(unnamed)';
-      el['fact-range'].textContent = res.source.clipDuration
-        ? (res.source.inPoint.toFixed(2) + 's - ' + res.source.outPoint.toFixed(2) + 's (' +
-           res.source.clipDuration.toFixed(2) + 's)')
-        : 'whole clip';
+      el['fact-name'].textContent = (res.source.name || '(unnamed)') + (whole ? ' (whole sequence)' : '');
+      el['fact-range'].textContent = whole
+        ? ('all of it, ' + res.source.clipDuration.toFixed(2) + 's')
+        : res.source.clipDuration
+          ? (res.source.inPoint.toFixed(2) + 's - ' + res.source.outPoint.toFixed(2) + 's (' +
+             res.source.clipDuration.toFixed(2) + 's)')
+          : 'whole clip';
       el['seq-name'].placeholder = (res.source.name || 'clip') + ' - Vertical';
 
       state.dimsAssumed = false;
@@ -483,7 +501,8 @@
         el['fact-size'].textContent = 'unknown - Premiere could not report it';
       }
 
-      log('source: ' + res.source.name + ' | ' + (res.source.mediaPath || 'no media path'));
+      log('source: ' + res.source.name + ' | ' +
+          (whole ? 'whole sequence, ' + res.source.clipDuration.toFixed(2) + 's' : (res.source.mediaPath || 'no media path')));
       busy(false);
       setStatus('Loading a reference frame...', 'busy');
       return loadReferenceFrame();
@@ -502,6 +521,17 @@
     if (!state.regions) { state.regions = L.defaultRegions(dims); }
     ensurePicker().setSource(dims);
     recompute();
+  }
+
+  /**
+   * Arguments for rendering reference stills. For a whole sequence, the host
+   * checks that sequence is still the one open, so a scrub after a build
+   * never renders the vertical sequence by mistake.
+   */
+  function stillArgs(times) {
+    var args = times ? { times: times } : {};
+    if (isWholeSequence() && state.source.sequenceId) { args.sequenceId = state.source.sequenceId; }
+    return args;
   }
 
   /** The selected clip's span in sequence time, or null for a project-panel pick. */
@@ -551,8 +581,7 @@
   /** Ask Premiere for the frame at the scrub position and load it. */
   function renderStill() {
     var range = clipRange();
-    var args = range ? { times: [timeInClip(range, state.scrub)] } : {};
-    return host.exportStills(args).then(function (res) {
+    return host.exportStills(stillArgs(range ? [timeInClip(range, state.scrub)] : null)).then(function (res) {
       var still = res.stills[0];
       return media.loadImage(still.path).then(function (img) {
         return { img: img, still: still, width: res.width, height: res.height };
@@ -653,7 +682,7 @@
       var times = [];
       for (var i = 0; i < 8; i++) { times.push(timeInClip(range, (i + 0.5) / 8)); }
       setStatus('Rendering ' + times.length + ' frames in Premiere to look for the webcam box...', 'busy');
-      framesPromise = host.exportStills({ times: times }).then(function (res) {
+      framesPromise = host.exportStills(stillArgs(times)).then(function (res) {
         return Promise.all(res.stills.map(function (still) { return media.loadImage(still.path); }));
       }).then(function (images) {
         return images.map(function (img) { return media.imageToFrame(img, 320); });
@@ -929,7 +958,10 @@
     var payload = {
       output: state.plan.output,
       layers: layers,
-      source: state.source ? { nodeId: state.source.nodeId } : null,
+      source: !state.source ? null
+        : isWholeSequence()
+          ? { kind: 'sequence', sequenceId: state.source.sequenceId, nodeId: state.source.nodeId }
+          : { nodeId: state.source.nodeId },
       options: {
         sequenceName: el['seq-name'].value.trim() ||
                       ((state.source && state.source.name ? state.source.name : 'Clip') + ' - Vertical'),
@@ -939,18 +971,21 @@
       }
     };
 
-    if (el['opt-trim'].checked && state.source && state.source.outPoint > state.source.inPoint) {
+    if (!isWholeSequence() && el['opt-trim'].checked && state.source && state.source.outPoint > state.source.inPoint) {
       payload.trim = { inPoint: state.source.inPoint, outPoint: state.source.outPoint };
     }
 
     var record = buildRecord();
-    busy(true, 'Building the vertical sequence...');
+    busy(true, isWholeSequence()
+      ? 'Building the vertical sequence from all of "' + state.source.name + '"...'
+      : 'Building the vertical sequence...');
     host.build(payload).then(function (res) {
       busy(false);
       saveBuildRecord(res.sequence, record);
       var failed = res.layers.filter(function (r) { return !r.placed || r.transformed === false; });
       var summary = 'Built "' + res.sequence.name + '" at ' + res.sequence.width + ' x ' + res.sequence.height +
-                    ' with ' + res.placed + ' layer(s).';
+                    ' with ' + res.placed + ' layer(s)' +
+                    (res.source === 'sequence' ? ', from the whole sequence (' + (res.duration || 0).toFixed(1) + 's).' : '.');
       if (res.audioClips > 1) {
         summary += ' The audio is on ' + res.audioClips + ' tracks - see Advanced > log.';
       }
@@ -1084,6 +1119,7 @@
 
   function wire() {
     el['btn-read'].addEventListener('click', readSelection);
+    el['btn-read-seq'].addEventListener('click', readWholeSequence);
     el['btn-frame'].addEventListener('click', function () {
       busy(true, 'Reloading the reference frame...');
       loadReferenceFrame().then(function () { busy(false); });

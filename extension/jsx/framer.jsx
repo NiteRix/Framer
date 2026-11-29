@@ -22,7 +22,7 @@
 // Small helpers (ES3 - no forEach/map/indexOf on arrays, no let/const)
 // ---------------------------------------------------------------------------
 
-var FRAMER_VERSION = '1.2.1';
+var FRAMER_VERSION = '1.3.0';
 
 function fLog(log, msg) {
     if (log) { log.push(String(msg)); }
@@ -78,6 +78,46 @@ function fFindProjectItemByNodeId(nodeId) {
     var items = fAllProjectItems(app.project.rootItem, []);
     for (var i = 0; i < items.length; i++) {
         if (fSafe(function () { return items[i].nodeId; }, null) === nodeId) { return items[i]; }
+    }
+    return null;
+}
+
+// ---------------------------------------------------------------------------
+// Whole sequences as the source
+// ---------------------------------------------------------------------------
+
+var TICKS_PER_SECOND = 254016000000;
+
+function fTicksToSeconds(ticks) {
+    var n = Number(ticks);
+    return isFinite(n) ? n / TICKS_PER_SECOND : 0;
+}
+
+/** Length of a sequence in seconds: the end of its last clip. */
+function fSequenceSeconds(seq) {
+    return fTicksToSeconds(fSafe(function () { return seq.end; }, 0));
+}
+
+function fSequenceById(id) {
+    if (!id) { return null; }
+    var all = fSafe(function () { return app.project.sequences; }, null);
+    var n = all ? fSafe(function () { return all.numSequences; }, 0) : 0;
+    for (var i = 0; i < n; i++) {
+        var seq = fSafe(function () { return all[i]; }, null);
+        if (seq && fStr(fSafe(function () { return seq.sequenceID; }, '')) === fStr(id)) { return seq; }
+    }
+    return null;
+}
+
+/** The project item behind a sequence - what gets placed to nest it. */
+function fSequenceProjectItem(seq) {
+    var item = fSafe(function () { return seq.projectItem; }, null);
+    if (item) { return item; }
+    var name = fSafe(function () { return seq.name; }, null);
+    var items = fAllProjectItems(app.project.rootItem, []);
+    for (var i = 0; i < items.length; i++) {
+        if (fSafe(function () { return items[i].isSequence(); }, false) &&
+            fSafe(function () { return items[i].name; }, '') === name) { return items[i]; }
     }
     return null;
 }
@@ -245,10 +285,67 @@ function framerDiagnostics() {
 // Entry point: inspect the current selection
 // ---------------------------------------------------------------------------
 
-function framerInspect() {
+/** framerInspect in whole-sequence mode: the active sequence is the source. */
+function fInspectSequence(log) {
+    var seq = fSafe(function () { return app.project.activeSequence; }, null);
+    if (!seq) { return fError('Open the edited horizontal sequence in the timeline first.', log); }
+
+    var name = fSafe(function () { return seq.name; }, '');
+    var item = fSequenceProjectItem(seq);
+    if (!item) { return fError('Premiere did not expose the project item for "' + name + '".', log); }
+
+    var length = fSequenceSeconds(seq);
+    if (!(length > 0)) { return fError('"' + name + '" is empty - there is nothing to reframe.', log); }
+
+    var width = fSafe(function () { return seq.frameSizeHorizontal; }, null);
+    var height = fSafe(function () { return seq.frameSizeVertical; }, null);
+    if (width && height && Number(height) > Number(width)) {
+        // Most likely the vertical sequence a build just opened.
+        return fError('"' + name + '" is already vertical (' + width + 'x' + height + '). Open the horizontal ' +
+                      'sequence in the timeline, then press Use whole sequence.', log);
+    }
+    fLog(log, 'source: the whole sequence "' + name + '", ' + length.toFixed(2) + 's, ' + width + 'x' + height);
+
+    return fResult({
+        ok: true,
+        source: {
+            kind: 'sequence',
+            name: name,
+            nodeId: fSafe(function () { return item.nodeId; }, ''),
+            sequenceId: fStr(fSafe(function () { return seq.sequenceID; }, '')),
+            mediaPath: '',
+            // A nested sequence is exactly its frame size, whatever the clips inside are.
+            width: width,
+            height: height,
+            dimensionsFrom: 'sequence frame',
+            origin: 'activeSequence',
+            inPoint: 0,
+            outPoint: length,
+            clipDuration: length,
+            seqStart: 0,
+            seqEnd: length,
+            mediaDuration: length,
+            hasAudio: null,
+            hasVideo: true
+        },
+        sequence: { name: name, width: width, height: height }
+    }, log);
+}
+
+/**
+ * framerInspect(argJson)
+ *
+ * args = { mode: 'clip' | 'sequence' }. 'clip' (the default) reads the
+ * selected clip; 'sequence' takes the whole active sequence as the source.
+ */
+function framerInspect(argJson) {
     var log = [];
     try {
         if (!app.project) { return fError('No project is open.', log); }
+
+        var args = {};
+        if (argJson) { try { args = JSON.parse(argJson) || {}; } catch (eArgs) { args = {}; } }
+        if (args.mode === 'sequence') { return fInspectSequence(log); }
 
         var src = fResolveSource(log);
         if (!src) {
@@ -261,6 +358,7 @@ function framerInspect() {
         return fResult({
             ok: true,
             source: {
+                kind: 'clip',
                 name: fSafe(function () { return src.projectItem.name; }, ''),
                 nodeId: fSafe(function () { return src.projectItem.nodeId; }, ''),
                 mediaPath: fMediaPath(src.projectItem),
@@ -405,6 +503,14 @@ function framerExportStills(argJson) {
         var args = JSON.parse(argJson || '{}');
         seq = fSafe(function () { return app.project.activeSequence; }, null);
         if (!seq) { return fError('No active sequence to render a still from.', log); }
+        if (args.sequenceId &&
+            fStr(fSafe(function () { return seq.sequenceID; }, '')) !== fStr(args.sequenceId)) {
+            var wanted = fSequenceById(args.sequenceId);
+            var wantedName = wanted ? fSafe(function () { return wanted.name; }, '') : '';
+            seq = null;   // nothing was moved, so nothing to put back
+            return fError('Open ' + (wantedName ? '"' + wantedName + '"' : 'the source sequence') +
+                          ' in the timeline to render its frames.', log);
+        }
 
         var qeSeq = fSafe(function () { app.enableQE(); return qe.project.getActiveSequence(); }, null);
         if (!qeSeq) { fLog(log, 'QE is unavailable - trying the standard DOM only'); }
@@ -905,9 +1011,14 @@ function fRemoveTrackItem(item) {
  * goes on A1. If the layers had to be placed from the clip itself, each one
  * brought its audio along: the lowest copy stays and the rest are removed.
  */
-function fSettleAudio(seq, projectItem, sourceName, range, wantAudio, log) {
+function fSettleAudio(seq, projectItem, sourceName, range, wantAudio, log, isSequence) {
     var clips = fAudioClips(seq);
 
+    if (wantAudio && !clips.length && isSequence) {
+        // A nest brings its audio with it; none came, so the sequence has none.
+        fLog(log, 'the source sequence has no audio');
+        return { count: 0 };
+    }
     if (wantAudio && !clips.length) {
         var audioItem = (range.outPoint > range.inPoint)
             ? fCreateSubclip(projectItem, sourceName + ' (Framer audio)', range, false, true, log)
@@ -950,18 +1061,33 @@ function fSettleAudio(seq, projectItem, sourceName, range, wantAudio, log) {
 // ---------------------------------------------------------------------------
 
 /**
+ * After placing a sequence on a track: did it go in as one nested clip? With
+ * the timeline's "Insert and overwrite sequences as nests or individual clips"
+ * switched off, Premiere lays out the clips inside it one by one instead.
+ */
+function fPlacedAsNest(track) {
+    var count = fSafe(function () { return track.clips.numItems; }, 0);
+    if (count !== 1) { return false; }
+    var placed = fSafe(function () { return track.clips[0].projectItem; }, null);
+    // Only a definite "not a sequence" counts against it; unknown is fine.
+    return fSafe(function () { return placed.isSequence(); }, null) !== false;
+}
+
+/**
  * framerBuild(planJson)
  *
  * plan = {
  *   output: {width, height},
  *   layers: [ {role, track, crop|null, scale, position:[x,y], blur, shadow}, ... ],
- *   source: {nodeId},           // optional; falls back to the current selection
+ *   source: {nodeId}            // optional; falls back to the current selection
+ *         | {kind:'sequence', sequenceId, nodeId},  // the whole sequence, nested
  *   trim:   {inPoint, outPoint}, // seconds, optional
  *   options:{ sequenceName, includeAudio, cropUnits, colorLabels }
  * }
  *
  * Every layer is a video-only subclip of the source, so the sequence carries
- * the source audio exactly once, on A1.
+ * the source audio exactly once, on A1. A whole sequence is nested instead: one
+ * nest per layer, so every cut in it is reframed the same way in one build.
  */
 function framerBuild(planJson) {
     var log = [];
@@ -978,7 +1104,15 @@ function framerBuild(planJson) {
         // --- resolve the source clip -------------------------------------
         var projectItem = null;
         var src = null;
-        if (plan.source && plan.source.nodeId) {
+        var isSequence = !!(plan.source && plan.source.kind === 'sequence');
+        if (isSequence) {
+            var sourceSeq = fSequenceById(plan.source.sequenceId);
+            projectItem = sourceSeq ? fSequenceProjectItem(sourceSeq) : null;
+            if (!projectItem && plan.source.nodeId) { projectItem = fFindProjectItemByNodeId(plan.source.nodeId); }
+            if (!projectItem) {
+                return fError('Could not find the source sequence. Open it and press Use whole sequence again.', log);
+            }
+        } else if (plan.source && plan.source.nodeId) {
             projectItem = fFindProjectItemByNodeId(plan.source.nodeId);
             if (projectItem) { fLog(log, 'source resolved by nodeId'); }
         }
@@ -994,8 +1128,8 @@ function framerBuild(planJson) {
         var wantAudio = options.includeAudio !== false && fSourceHasAudio(projectItem) !== false;
 
         // --- the span of the source to use -------------------------------
-        var trim = (plan.trim && plan.trim.outPoint > plan.trim.inPoint) ? plan.trim : null;
-        var range = trim || {
+        var trim = (!isSequence && plan.trim && plan.trim.outPoint > plan.trim.inPoint) ? plan.trim : null;
+        var range = isSequence ? { inPoint: 0, outPoint: sourceSeq ? fSequenceSeconds(sourceSeq) : 0 } : trim || {
             inPoint: fSafe(function () { return projectItem.getInPoint().seconds; }, 0),
             outPoint: fSafe(function () { return projectItem.getOutPoint().seconds; }, 0)
         };
@@ -1003,11 +1137,13 @@ function framerBuild(planJson) {
         // --- a video-only copy of the source for the layers --------------
         // Placing the clip itself brings its audio along on every layer, so the
         // layers use a video-only subclip and the audio goes in exactly once.
-        var videoItem = (range.outPoint > range.inPoint)
+        var videoItem = (!isSequence && range.outPoint > range.inPoint)
             ? fCreateSubclip(projectItem, sourceName + ' (Framer video)', range, true, false, log)
             : null;
         var layerItem = videoItem || projectItem;
-        if (videoItem) {
+        if (isSequence) {
+            fLog(log, 'source: the whole sequence "' + sourceName + '", nested once per layer');
+        } else if (videoItem) {
             fLog(log, 'layers use a video-only subclip, ' + range.inPoint.toFixed(3) + 's - ' +
                       range.outPoint.toFixed(3) + 's');
         } else {
@@ -1057,6 +1193,12 @@ function framerBuild(planJson) {
                 results.push({ role: layer.role, track: trackIndex + 1, placed: false, reason: 'insert failed' });
                 continue;
             }
+            if (isSequence && !fPlacedAsNest(track)) {
+                return fError('Premiere put the clips from "' + sourceName + '" in one by one instead of nesting ' +
+                              'the sequence. In the timeline, switch on "Insert and overwrite sequences as nests ' +
+                              'or individual clips" (the first button under the timecode), delete the ' +
+                              'half-built "' + seqName + '", and build again.', log);
+            }
             placed++;
 
             // Effects must exist before their parameters can be written.
@@ -1090,7 +1232,7 @@ function framerBuild(planJson) {
         }
 
         // --- audio: exactly one copy, or none -----------------------------
-        var audio = fSettleAudio(seq, projectItem, sourceName, range, wantAudio, log);
+        var audio = fSettleAudio(seq, projectItem, sourceName, range, wantAudio, log, isSequence);
         if (!placed) { return fError('No layers could be placed in the new sequence.', log); }
 
         return fResult({
@@ -1106,7 +1248,9 @@ function framerBuild(planJson) {
             placed: placed,
             audio: audio.count > 0,
             audioClips: audio.count,
-            subclip: !!videoItem
+            subclip: !!videoItem,
+            source: isSequence ? 'sequence' : 'clip',
+            duration: range.outPoint - range.inPoint
         }, log);
 
     } catch (e) {

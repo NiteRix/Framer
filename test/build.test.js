@@ -254,3 +254,132 @@ test('Focus refuses a sequence Framer did not build', function () {
   assert.ok(!res.ok, 'fails');
   assert.ok(/not built by Framer/.test(res.error), res.error);
 });
+
+/* ---------------------------------------------------------------------- *
+ * Whole sequence                                                         *
+ * ---------------------------------------------------------------------- */
+
+/** What the panel sends after Use whole sequence. */
+function sequencePayload(pr, layout, options) {
+  var p = payload(plan(layout), options);
+  var src = pr.call('framerInspect', { mode: 'sequence' }).source;
+  p.source = { kind: 'sequence', sequenceId: src.sequenceId, nodeId: src.nodeId };
+  return p;
+}
+
+test('inspect in sequence mode reports the whole active sequence', function () {
+  var pr = fake.create({ edited: true });
+  var res = pr.call('framerInspect', { mode: 'sequence' });
+  assert.ok(res.ok, 'inspected: ' + res.error);
+  assert.equal(res.source.kind, 'sequence', 'kind');
+  assert.equal(res.source.name, 'capture', 'named after the sequence');
+  assert.equal(res.source.sequenceId, pr.original.sequenceID, 'carries the sequence id');
+  assert.equal(res.source.nodeId, pr.original.projectItem.nodeId, 'and its project item');
+  assert.equal(res.source.width, 1920, 'frame width');
+  assert.equal(res.source.height, 1080, 'frame height');
+  assert.close(res.source.seqEnd, 50, 1e-6, 'runs to the end of the last cut');
+  assert.equal(res.source.seqStart, 0, 'from the start');
+});
+
+test('inspect still reads the selected clip by default', function () {
+  var pr = fake.create();
+  var res = pr.call('framerInspect');
+  assert.ok(res.ok, 'inspected');
+  assert.equal(res.source.kind, 'clip', 'clip mode');
+  assert.equal(res.source.name, 'capture.mp4', 'the clip');
+});
+
+test('inspect in sequence mode needs an open sequence', function () {
+  var pr = fake.create();
+  pr.app.project.activeSequence = null;
+  var res = pr.call('framerInspect', { mode: 'sequence' });
+  assert.ok(!res.ok, 'refused');
+  assert.ok(/Open the edited horizontal sequence/.test(res.error), res.error);
+});
+
+test('inspect in sequence mode refuses a sequence that is already vertical', function () {
+  var pr = fake.create({ edited: true });
+  pr.call('framerBuild', sequencePayload(pr, 'overlay'));   // the vertical one is now open
+  var res = pr.call('framerInspect', { mode: 'sequence' });
+  assert.ok(!res.ok, 'refused');
+  assert.ok(/already vertical/.test(res.error), res.error);
+});
+
+test('build from a whole sequence nests it once per layer, in one sequence', function () {
+  var pr = fake.create({ edited: true });
+  var res = pr.call('framerBuild', sequencePayload(pr, 'blur'));
+  assert.ok(res.ok, 'built: ' + res.error + ' ' + JSON.stringify(res.log));
+  assert.equal(res.source, 'sequence', 'host says it built from a sequence');
+  assert.equal(res.placed, 3, 'three layers');
+  for (var t = 0; t < 3; t++) {
+    var clips = pr.clipsAt('Video', t);
+    assert.equal(clips.length, 1, 'V' + (t + 1) + ' holds one clip');
+    assert.equal(clips[0].projectItem, pr.original.projectItem, 'V' + (t + 1) + ' is the nested sequence');
+    assert.close(clips[0].end.seconds - clips[0].start.seconds, 50, 1e-6, 'spanning both cuts');
+  }
+  assert.ok(pr.value(pr.clipsAt('Video', 2)[0], 'Motion', 'Scale') !== 100 ||
+            pr.value(pr.clipsAt('Video', 1)[0], 'Motion', 'Scale') !== 100, 'the layers were transformed');
+  assert.equal(pr.sequence().name, 'Vertical', 'built into the new sequence');
+  assert.equal(pr.original._video[0]._clips.length, 2, 'the source sequence is untouched');
+});
+
+test('build from a whole sequence keeps its audio exactly once', function () {
+  var pr = fake.create({ edited: true });
+  var res = pr.call('framerBuild', sequencePayload(pr, 'blur'));
+  assert.ok(res.ok, 'built');
+  assert.equal(pr.audioClips(), 1, 'one audio clip: ' + JSON.stringify(res.log));
+  assert.equal(pr.clipsAt('Audio', 0).length, 1, 'on A1');
+  assert.equal(pr.clipsAt('Audio', 0)[0].projectItem, pr.original.projectItem, 'the nest\'s audio');
+  for (var t = 0; t < 3; t++) {
+    assert.equal(pr.clipsAt('Video', t).length, 1, 'V' + (t + 1) + ' kept its layer');
+  }
+});
+
+test('build from a whole sequence makes no subclips', function () {
+  var pr = fake.create({ edited: true });
+  pr.call('framerBuild', sequencePayload(pr, 'overlay'));
+  var bins = pr.root._children.filter(function (c) { return c.type === 2 && c.name === 'Framer'; });
+  assert.equal(bins.length ? bins[0]._children.length : 0, 0, 'nothing filed in a Framer bin');
+});
+
+test('build from a whole sequence with Keep audio off has no audio', function () {
+  var pr = fake.create({ edited: true });
+  var res = pr.call('framerBuild', sequencePayload(pr, 'overlay', { includeAudio: false }));
+  assert.ok(res.ok, 'built');
+  assert.equal(pr.audioClips(), 0, 'no audio');
+});
+
+test('build from a silent sequence says so and adds nothing', function () {
+  var pr = fake.create({ edited: true, silent: true });
+  pr.original._audio.forEach(function (tr) { tr._clips.length = 0; });
+  var res = pr.call('framerBuild', sequencePayload(pr, 'overlay'));
+  assert.ok(res.ok, 'built');
+  assert.equal(pr.audioClips(), 0, 'no audio');
+  assert.ok(res.log.some(function (l) { return /source sequence has no audio/.test(l); }), JSON.stringify(res.log));
+});
+
+test('build from a whole sequence stops with a fix when Premiere will not nest it', function () {
+  var pr = fake.create({ edited: true, nestAsClips: true });
+  var res = pr.call('framerBuild', sequencePayload(pr, 'overlay'));
+  assert.ok(!res.ok, 'refused');
+  assert.ok(/Insert and overwrite sequences as nests/.test(res.error), res.error);
+});
+
+test('build ignores a trim when the source is a whole sequence', function () {
+  var pr = fake.create({ edited: true });
+  var p = sequencePayload(pr, 'overlay');
+  p.trim = { inPoint: 4, outPoint: 9 };
+  var res = pr.call('framerBuild', p);
+  assert.ok(res.ok, 'built');
+  var layer = pr.clipsAt('Video', 0)[0];
+  assert.close(layer.end.seconds - layer.start.seconds, 50, 1e-6, 'the full sequence');
+});
+
+test('stills refuse to render a sequence other than the source', function () {
+  var pr = fake.create({ edited: true });
+  var id = pr.original.sequenceID;
+  pr.call('framerBuild', sequencePayload(pr, 'overlay'));   // leaves the vertical one open
+  var res = pr.call('framerExportStills', { times: [3], sequenceId: id });
+  assert.ok(!res.ok, 'refused');
+  assert.ok(/Open "capture" in the timeline/.test(res.error), res.error);
+});

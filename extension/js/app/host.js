@@ -88,7 +88,7 @@
     onLog: onLog,
     ping: function () { return withHost('framerPing'); },
     diagnostics: function () { return withHost('framerDiagnostics'); },
-    inspect: function () { return withHost('framerInspect'); },
+    inspect: function (opts) { return withHost('framerInspect', opts); },
     exportStills: function (opts) { return withHost('framerExportStills', opts || {}); },
     build: function (plan) { return withHost('framerBuild', plan); },
     calibrateCrop: function (opts) { return withHost('framerCalibrateCrop', opts || {}); },

@@ -14,6 +14,14 @@
  * opts.unlink     false for a build without Sequence.unlinkSelection
  * opts.hasAudio   false for a clip with no hasAudio() - Premiere's real DOM
  * opts.silent     true for a source with no audio stream
+ * opts.edited     true to give the source sequence a second cut, so it holds
+ *                 two clips and runs 0-50s
+ * opts.nestAsClips true for a timeline whose "insert sequences as nests"
+ *                 switch is off: placing a sequence lays out its clips instead
+ *
+ * Every sequence has a project item (seq.projectItem), and placing that item
+ * on a track nests the sequence as one clip, the length of the sequence,
+ * bringing its audio along when it has any.
  */
 'use strict';
 
@@ -79,6 +87,7 @@ function create(opts) {
       setInPoint: function (t) { this._in = toSeconds(t); },
       setOutPoint: function (t) { this._out = toSeconds(t); },
       hasAudio: function () { return this._audio; },
+      isSequence: function () { return !!this._sequence; },
       hasVideo: function () { return this._video; },
       moveBin: function (bin) {
         var at = rootChildren.indexOf(this);
@@ -154,6 +163,14 @@ function create(opts) {
     var t = { _clips: [], _kind: kind, _index: index };
     t.clips = collection(t._clips);
     function place(item, at) {
+      if (item._sequence && opts.nestAsClips) {
+        // Individual clips: what the nested sequence holds, laid out as-is.
+        item._sequence._video[0]._clips.forEach(function (c) {
+          var media = c.projectItem;
+          place(media, toSeconds(at) + c.start.seconds);
+        });
+        return;
+      }
       var start = toSeconds(at);
       var end = start + (item._out - item._in);
       var placed = null;
@@ -179,6 +196,12 @@ function create(opts) {
     return t;
   }
 
+  function seqEnd(seq) {
+    return seq._video.concat(seq._audio).reduce(function (m, tr) {
+      return tr._clips.reduce(function (n, c) { return Math.max(n, c.end.seconds); }, m);
+    }, 0);
+  }
+
   function sequence(name, width, height) {
     var seq = {
       name: name,
@@ -191,6 +214,17 @@ function create(opts) {
       seq._video.push(track(seq, 'Video', i));
       seq._audio.push(track(seq, 'Audio', i));
     }
+    // The project item that nests this sequence when placed.
+    var item = projectItem({ name: name, _sequence: seq, _in: 0 });
+    Object.defineProperty(item, '_out', { get: function () { return seqEnd(seq); }, set: function () {} });
+    Object.defineProperty(item, '_audio', {
+      get: function () { return seq._audio.some(function (tr) { return tr._clips.length > 0; }); },
+      set: function () {}
+    });
+    delete item.hasAudio;   // Premiere's ProjectItem has no hasAudio()
+    seq.projectItem = item;
+    rootChildren.push(item);
+    Object.defineProperty(seq, 'end', { get: function () { return String(Math.round(seqEnd(seq) * shim.TICKS_PER_SECOND)); } });
     seq.videoTracks = collection(seq._video, 'numTracks');
     seq.audioTracks = collection(seq._audio, 'numTracks');
     seq.getSettings = function () { return { videoFrameWidth: seq.frameSizeHorizontal, videoFrameHeight: seq.frameSizeVertical }; };
@@ -217,6 +251,12 @@ function create(opts) {
 
   var original = sequence('capture', 1920, 1080);
   original._video[0].overwriteClip(source, 0);
+  if (opts.edited) {
+    // A second cut: 20s of a second recording, after the first 30s.
+    var second = projectItem({ name: 'capture-2.mp4', _out: 20, _audio: !opts.silent });
+    rootChildren.push(second);
+    original._video[0].overwriteClip(second, 30);
+  }
 
   var app = {
     version: '26.0.1',
@@ -272,6 +312,7 @@ function create(opts) {
     app: app,
     host: host,
     source: source,
+    original: original,
     root: root,
     call: function (fn, arg) {
       return JSON.parse(arg === undefined ? host[fn]() : host[fn](JSON.stringify(arg)));

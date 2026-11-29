@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.3.0
+
+### Build a whole sequence at once
+
+A new **Use whole sequence** button next to **Read selection** takes the
+sequence open in the timeline as the source, with every cut in it. One build
+makes one vertical sequence from all of it, instead of a separate build and a
+separate sequence for each clip.
+
+- Each layer is the source sequence nested, so cuts, transitions and audio
+  edits inside it all carry over, and later edits to it show up in the
+  vertical sequence too.
+- The reference frame, the scrub slider and webcam detection work across the
+  whole sequence. Detection samples eight frames from start to end.
+- The audio goes on A1 once, as with a single clip. No subclips are made.
+- Frames are only rendered from the source sequence. If another sequence is
+  open (the vertical one, after a build), the panel asks you to open the
+  source again rather than rendering the wrong one.
+- If Premiere's **Insert and overwrite sequences as nests or individual
+  clips** switch is off, Premiere lays the clips out one by one instead of
+  nesting. Framer detects that and stops with instructions.
+- **Match clip trim** does not apply to a whole sequence and is greyed out.
+- Pressing **Use whole sequence** while a vertical sequence is open is
+  refused, so the vertical sequence is not nested into another one by mistake.
+
 ## 1.2.1
 
 Fixes **Build vertical sequence** leaving the audio behind: the new sequence

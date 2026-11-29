@@ -91,7 +91,16 @@ async function boot(browser, config) {
           case 'framerPing':
             return reply({ ok: true, pong: true, appVersion: '26.0.1' });
           case 'framerInspect':
+            if (arg && arg.mode === 'sequence') {
+              return reply({ ok: true, source: {
+                kind: 'sequence', name: 'Stream edit', nodeId: 'node-seq', sequenceId: 'seq-src', mediaPath: '',
+                width: 1920, height: 1080, dimensionsFrom: 'sequence frame', origin: 'activeSequence',
+                inPoint: 0, outPoint: 95, clipDuration: 95, mediaDuration: 95, seqStart: 0, seqEnd: 95,
+                hasAudio: null, hasVideo: true
+              }, sequence: { name: 'Stream edit', width: 1920, height: 1080 } });
+            }
             return reply({ ok: true, source: {
+              kind: 'clip',
               name: 'TubularPrettyWaspAliens_source.mp4', nodeId: 'node-1', mediaPath: cfg.mediaPath,
               width: cfg.dims ? cfg.dims.width : null, height: cfg.dims ? cfg.dims.height : null,
               dimensionsFrom: cfg.dims ? 'fileHeader' : null,
@@ -113,7 +122,7 @@ async function boot(browser, config) {
               stills: times.map((t, i) => ({ path: cfg.stills[i % cfg.stills.length], seconds: t === null ? 11 : t })) });
           }
           case 'framerBuild':
-            return reply({ ok: true,
+            return reply({ ok: true, source: arg.source && arg.source.kind === 'sequence' ? 'sequence' : 'clip', duration: 95,
               sequence: { id: 'seq-9', name: 'Vertical', width: 1080, height: 1920, videoTracks: 3 },
               layers: (arg.layers || []).map(l => ({ role: l.role, track: l.track + 1, placed: true, transformed: true })),
               placed: (arg.layers || []).length, audio: true, audioClips: 1 });
@@ -410,6 +419,58 @@ async function detect(page) {
 
     check('no console errors', errors.length === 0, errors.slice(0, 3).join(' | '));
     await page.screenshot({ path: path.join(__dirname, 'shot-final.png'), fullPage: true });
+    await context.close();
+  }
+
+  /* ------------------------------------------------------------------ */
+  console.log('\nwhole sequence: every cut in the open sequence, in one build\n');
+  {
+    const { page, context, errors } = await boot(browser, {
+      mediaPath: UNDECODABLE, dims: null, stillsWork: true
+    });
+    await page.click('#btn-read-seq');
+    await page.waitForFunction(() => document.getElementById('fact-frame').textContent.includes('Premiere'),
+                               null, { timeout: 20000 });
+    const inspect = (await calls(page, 'framerInspect')).pop();
+    check('asks the host for the whole sequence', inspect.arg && inspect.arg.mode === 'sequence', JSON.stringify(inspect.arg));
+    check('names the sequence as the source', (await page.textContent('#fact-name')).includes('whole sequence'));
+    check('size is the sequence frame', (await page.textContent('#fact-size')).startsWith('1920 x 1080'));
+    check('Match clip trim does not apply', await page.isDisabled('#opt-trim'));
+
+    const still = (await calls(page, 'framerExportStills')).pop();
+    check('stills are pinned to the source sequence', still.arg && still.arg.sequenceId === 'seq-src',
+          JSON.stringify(still.arg));
+    check('the still is somewhere in the sequence', still.arg.times[0] > 0 && still.arg.times[0] < 95,
+          String(still.arg.times[0]));
+
+    await detect(page);
+    const detectCall = (await calls(page, 'framerExportStills')).pop();
+    const times = detectCall.arg.times || [];
+    check('detection samples across the whole sequence', times.length === 8 && times[0] < 10 && times[7] > 85,
+          times.map(t => t.toFixed(1)).join(' '));
+    check('detection stills are pinned too', detectCall.arg.sequenceId === 'seq-src');
+
+    await page.click('#btn-build');
+    await page.waitForFunction(() => document.getElementById('status').textContent.includes('Built'),
+                               null, { timeout: 15000 });
+    const build = (await calls(page, 'framerBuild')).pop();
+    check('build sends the sequence as the source',
+          build.arg.source && build.arg.source.kind === 'sequence' && build.arg.source.sequenceId === 'seq-src',
+          JSON.stringify(build.arg.source));
+    check('build sends no trim', !build.arg.trim, JSON.stringify(build.arg.trim));
+    check('build names it after the sequence', build.arg.options.sequenceName === 'Stream edit - Vertical',
+          build.arg.options.sequenceName);
+    const status = await page.textContent('#status');
+    check('says it built from the whole sequence', status.includes('whole sequence'), status);
+
+    // Back to one clip: trim applies again.
+    await page.click('#btn-read');
+    await page.waitForFunction(() => !document.getElementById('fact-name').textContent.includes('whole sequence') &&
+                                      !document.getElementById('btn-read').disabled, null, { timeout: 20000 });
+    check('Read selection goes back to clip mode', !(await page.textContent('#fact-name')).includes('whole sequence'));
+    check('Match clip trim is available again', !(await page.isDisabled('#opt-trim')));
+    check('no console errors', errors.length === 0, errors.slice(0, 3).join(' | '));
+    await page.screenshot({ path: path.join(__dirname, 'shot-sequence.png'), fullPage: true });
     await context.close();
   }
 
